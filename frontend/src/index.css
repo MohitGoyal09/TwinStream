@@ -1,1 +1,25 @@
 @import "tailwindcss";
+
+/* Ensure Cesium container has explicit height */
+#root {
+  width: 100%;
+  height: 100%;
+}
+
+html, body {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+}
+
+/* Cesium widget styles */
+.cesium-widget {
+  width: 100% !important;
+  height: 100% !important;
+}
+
+.cesium-viewer-bottom {
+  display: none !important;
+}

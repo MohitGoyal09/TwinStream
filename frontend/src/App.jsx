@@ -1,14 +1,11 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import {
   Viewer,
-  GeoJsonDataSource,
   CameraFlyTo,
-  Entity,
 } from 'resium';
 import { 
   Ion, 
   IonResource, 
-  Color, 
   Cartesian3, 
   Math as CesiumMath,
   ArcGisMapServerImageryProvider
@@ -17,8 +14,12 @@ import axios from 'axios';
 import 'cesium/Build/Cesium/Widgets/widgets.css';
 import './index.css';
 
+// Components & Hooks
+import { useGeoJSONData } from './hooks/useGeoJSONData';
+import { BuildingLayer, RiverLayer, EncroachmentLayer } from './components/MapLayers';
+
 // Load Cesium Ion token from environment variable
-const CESIUM_ION_TOKEN = import.meta.env.VITE_CESIUM_ION_TOKEN || '';
+const CESIUM_ION_TOKEN = import.meta.env.VITE_CESIUM_ION_TOKEN;
 
 // Configure Cesium Ion token if provided
 if (CESIUM_ION_TOKEN) {
@@ -35,33 +36,69 @@ function App() {
   const [rainfall, setRainfall] = useState(Array(7).fill(0));
   const [predictionResult, setPredictionResult] = useState(null);
   const [isLoading, setIsLoading] = useState(false);
-  const [mapLoading, setMapLoading] = useState(true);
-  const [error, setError] = useState(null);
-  const [rainfallError, setRainfallError] = useState(null);
+  const [mapLoading, setMapLoading] = useState(true); // For initial map load (Terrain/Imagery)
+  
+  // Data loading states for specific layers
   const [dataLoading, setDataLoading] = useState({
     buildings: true,
     river: true,
     encroachments: true
   });
   
+  const [error, setError] = useState(null);
+  const [rainfallError, setRainfallError] = useState(null);
+  
   const waterLevelRef = useRef(waterLevel);
 
-  // Keep ref in sync with state
+  // Keep ref in sync with state for CallbackProperty
   useEffect(() => {
     waterLevelRef.current = waterLevel;
   }, [waterLevel]);
 
-  // Risk color calculation
-  const getRiskColor = useCallback((groundHeight, waterLvl) => {
-    const currentWaterLevel = waterLvl !== undefined ? waterLvl : waterLevelRef.current;
-    if (currentWaterLevel > groundHeight + 8) {
-      return Color.RED;
+  // Timeout to ensure map loading completes even if terrain fails
+  useEffect(() => {
+    if (mapLoading) {
+      const timer = setTimeout(() => {
+        console.log('Map load timeout - forcing loading to complete');
+        setMapLoading(false);
+      }, 10000); // 10 second timeout
+      
+      return () => clearTimeout(timer);
     }
-    if (currentWaterLevel > groundHeight + 2) {
-      return Color.ORANGE;
+  }, [mapLoading]);
+
+  // Load Data
+  const { data: buildingsData, error: buildingsError } = useGeoJSONData('/buildings_all.geojson', 'buildings', setDataLoading);
+  const { data: riverData, error: riverError } = useGeoJSONData('/river.geojson', 'river', setDataLoading);
+  const { data: encroachmentData, error: encroachmentError } = useGeoJSONData('/encroachments.geojson', 'encroachments', setDataLoading);
+
+  // Stabilize Cesium Providers
+  const terrainProvider = useMemo(() => {
+    if (CESIUM_ION_TOKEN) {
+      try {
+        return IonResource.fromAssetId(4417636);
+      } catch (e) {
+        console.error("Failed to create terrain provider", e);
+        return undefined;
+      }
     }
-    return Color.GREEN;
+    return undefined;
   }, []);
+
+  const imageryProvider = useMemo(() => {
+    // Always use ArcGIS or OSM to ensure map renders even if Token/Bing fails
+    return new ArcGisMapServerImageryProvider({
+      url: 'https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer'
+    });
+  }, []);
+
+  // Aggregate errors
+  useEffect(() => {
+    if (buildingsError) setError(prev => buildingsError);
+    if (riverError) setError(prev => riverError);
+    if (encroachmentError) setError(prev => encroachmentError);
+  }, [buildingsError, riverError, encroachmentError]);
+
 
   // Handle rainfall input change with validation
   const handleRainfallChange = (index, value) => {
@@ -182,209 +219,20 @@ function App() {
     return 'SAFE';
   };
 
-  // Custom hook for loading GeoJSON data
-  const useGeoJSONData = (url, dataName) => {
-    const [data, setData] = useState(null);
-    const [error, setError] = useState(null);
-
-    useEffect(() => {
-      const loadData = async () => {
-        try {
-          setDataLoading(prev => ({ ...prev, [dataName]: true }));
-          const response = await fetch(url);
-          if (!response.ok) {
-            throw new Error(`Failed to load ${dataName}: ${response.status}`);
-          }
-          const geojson = await response.json();
-          setData(geojson);
-          console.log(`Successfully loaded ${dataName}:`, geojson);
-        } catch (err) {
-          console.error(`Error loading ${dataName}:`, err);
-          setError(err.message);
-          setError(`Failed to load ${dataName}. Check console for details.`);
-        } finally {
-          setDataLoading(prev => ({ ...prev, [dataName]: false }));
-        }
-      };
-
-      loadData();
-    }, [url, dataName]);
-
-    return { data, error };
-  };
-
-  // Building entities component
-  const BuildingEntities = ({ waterLvl }) => {
-    const { data: buildingsData } = useGeoJSONData('/buildings_all.geojson', 'buildings');
-
-    if (!buildingsData) {
-      return (
-        <Entity
-          position={Cartesian3.fromDegrees(VARANASI_LONGITUDE, VARANASI_LATITUDE)}
-          point={{ pixelSize: 10, color: Color.TRANSPARENT }}
-        />
-      );
-    }
-
-    return (
-      <GeoJsonDataSource
-        data={buildingsData}
-        markerSize={0}
-        markerColor={Color.TRANSPARENT}
-        stroke={Color.TRANSPARENT}
-        fill={Color.TRANSPARENT}
-      >
-        {buildingsData.features.map((feature, index) => {
-          const coordinates = feature.geometry.coordinates;
-          let positions;
-
-          try {
-            if (feature.geometry.type === 'Polygon') {
-              positions = coordinates[0].map((coord) =>
-                Cartesian3.fromDegrees(coord[0], coord[1])
-              );
-            } else if (feature.geometry.type === 'MultiPolygon') {
-              positions = coordinates[0][0].map((coord) =>
-                Cartesian3.fromDegrees(coord[0], coord[1])
-              );
-            } else {
-              return null;
-            }
-
-            return (
-              <Entity
-                key={`building-${index}`}
-                polygon={{
-                  hierarchy: positions,
-                  extrudedHeight: 8,
-                  material: getRiskColor(0, waterLvl),
-                }}
-              />
-            );
-          } catch (err) {
-            console.error(`Error processing building ${index}:`, err);
-            return null;
-          }
-        })}
-      </GeoJsonDataSource>
-    );
-  };
-
-  // River entity component
-  const RiverEntity = ({ waterLvl }) => {
-    const { data: riverData } = useGeoJSONData('/river.geojson', 'river');
-
-    if (!riverData) {
-      return null;
-    }
-
-    return (
-      <GeoJsonDataSource
-        data={riverData}
-        markerSize={0}
-        stroke={Color.TRANSPARENT}
-        fill={Color.TRANSPARENT}
-      >
-        {riverData.features.map((feature, index) => {
-          const coordinates = feature.geometry.coordinates;
-          let positions;
-
-          try {
-            if (feature.geometry.type === 'Polygon') {
-              positions = coordinates[0].map((coord) =>
-                Cartesian3.fromDegrees(coord[0], coord[1])
-              );
-            } else if (feature.geometry.type === 'LineString') {
-              positions = coordinates.map((coord) =>
-                Cartesian3.fromDegrees(coord[0], coord[1])
-              );
-            } else {
-              return null;
-            }
-
-            return (
-              <Entity
-                key={`river-${index}`}
-                polygon={{
-                  hierarchy: positions,
-                  height: waterLvl - 5,
-                  extrudedHeight: waterLvl,
-                  material: Color.BLUE.withAlpha(0.6),
-                }}
-              />
-            );
-          } catch (err) {
-            console.error(`Error processing river ${index}:`, err);
-            return null;
-          }
-        })}
-      </GeoJsonDataSource>
-    );
-  };
-
-  // Encroachments entity component
-  const EncroachmentsEntity = () => {
-    const { data: encroachmentData } = useGeoJSONData('/encroachments.geojson', 'encroachments');
-
-    if (!encroachmentData) {
-      return null;
-    }
-
-    return (
-      <GeoJsonDataSource
-        data={encroachmentData}
-        markerSize={0}
-        stroke={Color.RED}
-        fill={Color.TRANSPARENT.withAlpha(0.3)}
-      >
-        {encroachmentData.features.map((feature, index) => {
-          const coordinates = feature.geometry.coordinates;
-          let positions;
-
-          try {
-            if (feature.geometry.type === 'Polygon') {
-              positions = coordinates[0].map((coord) =>
-                Cartesian3.fromDegrees(coord[0], coord[1])
-              );
-            } else {
-              return null;
-            }
-
-            return (
-              <Entity
-                key={`encroachment-${index}`}
-                polygon={{
-                  hierarchy: positions,
-                  extrudedHeight: 10,
-                  material: Color.RED.withAlpha(0.3),
-                  outline: true,
-                  outlineColor: Color.RED,
-                  outlineWidth: 4,
-                }}
-              />
-            );
-          } catch (err) {
-            console.error(`Error processing encroachment ${index}:`, err);
-            return null;
-          }
-        })}
-      </GeoJsonDataSource>
-    );
-  };
-
   // Check if all map data is loaded
-  const isMapDataLoaded = !dataLoading.buildings && !dataLoading.river && !dataLoading.encroachments;
+  const isDataLoaded = !dataLoading.buildings && !dataLoading.river && !dataLoading.encroachments;
 
   return (
     <div className="w-screen h-screen relative overflow-hidden">
       {/* Loading Overlay */}
-      {(!isMapDataLoaded || mapLoading) && (
+      {(!isDataLoaded || mapLoading) && (
         <div className="fixed inset-0 bg-black/95 flex flex-col items-center justify-center z-50">
           <div className="w-16 h-16 border-4 border-cyan-400/30 border-t-cyan-400 rounded-full animate-spin mb-5"></div>
           <p className="text-cyan-400 text-lg font-semibold">Loading 3D Map...</p>
           {dataLoading.buildings && <span className="text-white/60 text-sm mt-3">Loading buildings...</span>}
           {dataLoading.river && <span className="text-white/60 text-sm mt-1">Loading river data...</span>}
           {dataLoading.encroachments && <span className="text-white/60 text-sm mt-1">Loading encroachments...</span>}
+          {mapLoading && <span className="text-white/60 text-sm mt-1">Initializing terrain...</span>}
         </div>
       )}
 
@@ -400,9 +248,7 @@ function App() {
       {/* 3D Viewer */}
       <Viewer
         ref={viewerRef}
-        terrainProvider={CESIUM_ION_TOKEN 
-          ? IonResource.fromAssetId(4417636) 
-          : undefined}
+        terrainProvider={terrainProvider}
         baseLayerPicker={false}
         geocoder={false}
         homeButton={false}
@@ -415,13 +261,7 @@ function App() {
         infoBox={true}
         selectionIndicator={true}
         className="w-full h-full"
-        imageryProvider={
-          CESIUM_ION_TOKEN
-            ? undefined // Use default Bing Maps if token is provided
-            : new ArcGisMapServerImageryProvider({
-                url: 'https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer'
-              })
-        }
+        imageryProvider={imageryProvider}
         onTerrainProviderReady={() => {
           console.log('Terrain provider ready');
           setMapLoading(false);
@@ -438,9 +278,11 @@ function App() {
           onComplete={() => setMapLoading(false)}
         />
         
-        <RiverEntity waterLvl={waterLevel} />
-        <BuildingEntities waterLvl={waterLevel} />
-        <EncroachmentsEntity />
+        {/* Render Layers if map is ready to avoid race conditions */}
+        {riverData && <RiverLayer data={riverData} waterLevelRef={waterLevelRef} />}
+        {buildingsData && <BuildingLayer data={buildingsData} waterLevelRef={waterLevelRef} />}
+        {encroachmentData && <EncroachmentLayer data={encroachmentData} />}
+
       </Viewer>
 
       {/* Sidebar UI Overlay */}
@@ -581,7 +423,7 @@ function App() {
               : '⚠️ Add Cesium Ion Token for terrain'}
           </div>
           <p className="text-white/50 text-[10px]">
-            Get your free token at: <a href="https://ion.cesium.com/" target="_blank" rel="noopener noreferrer" className="text-cyan-400 hover:underline">ion.cesium.com</a>
+             Get your free token at: <a href="https://ion.cesium.com/" target="_blank" rel="noopener noreferrer" className="text-cyan-400 hover:underline">ion.cesium.com</a>
           </p>
         </div>
       </div>
