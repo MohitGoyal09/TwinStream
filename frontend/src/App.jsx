@@ -1,14 +1,16 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import {
   Viewer,
-  CameraFlyTo,
 } from 'resium';
 import { 
   Ion, 
   IonResource, 
   Cartesian3, 
   Math as CesiumMath,
-  ArcGisMapServerImageryProvider
+  ArcGisMapServerImageryProvider,
+  CesiumTerrainProvider,
+  EllipsoidTerrainProvider,
+  IonImageryProvider
 } from 'cesium';
 import axios from 'axios';
 import 'cesium/Build/Cesium/Widgets/widgets.css';
@@ -21,14 +23,19 @@ import { BuildingLayer, RiverLayer, EncroachmentLayer } from './components/MapLa
 // Load Cesium Ion token from environment variable
 const CESIUM_ION_TOKEN = import.meta.env.VITE_CESIUM_ION_TOKEN;
 
-// Configure Cesium Ion token if provided
+// Debug: Log token presence
+console.log('[DEBUG] CESIUM_ION_TOKEN present:', !!CESIUM_ION_TOKEN);
 if (CESIUM_ION_TOKEN) {
+  console.log('[DEBUG] Token first 10 chars:', CESIUM_ION_TOKEN.substring(0, 10) + '...');
   Ion.defaultAccessToken = CESIUM_ION_TOKEN;
+} else {
+  console.warn('[DEBUG] No Cesium Ion token - using ArcGIS imagery fallback');
 }
 
 // Varanasi coordinates for camera positioning
 const VARANASI_LONGITUDE = 83.0103;
 const VARANASI_LATITUDE = 25.3176;
+const VARANASI_HEIGHT = 5000; // 5km altitude to ensure Earth is visible
 
 function App() {
   const viewerRef = useRef(null);
@@ -45,12 +52,14 @@ function App() {
     encroachments: true
   });
   
+  const [terrainLoaded, setTerrainLoaded] = useState(false);
   const [error, setError] = useState(null);
   const [rainfallError, setRainfallError] = useState(null);
   
   const waterLevelRef = useRef(waterLevel);
+  const terrainProviderRef = useRef(null);
 
-  // Keep ref in sync with state for CallbackProperty
+  // Keep refs in sync with state for CallbackProperty
   useEffect(() => {
     waterLevelRef.current = waterLevel;
   }, [waterLevel]);
@@ -59,38 +68,79 @@ function App() {
   useEffect(() => {
     if (mapLoading) {
       const timer = setTimeout(() => {
-        console.log('Map load timeout - forcing loading to complete');
+        console.log('[DEBUG] Map load timeout - forcing loading to complete');
         setMapLoading(false);
-      }, 10000); // 10 second timeout
+        setTerrainLoaded(true); // Force terrain loaded on timeout
+      }, 15000); // 15 second timeout
       
       return () => clearTimeout(timer);
     }
   }, [mapLoading]);
 
-  // Load Data
-  const { data: buildingsData, error: buildingsError } = useGeoJSONData('/buildings_all.geojson', 'buildings', setDataLoading);
-  const { data: riverData, error: riverError } = useGeoJSONData('/river.geojson', 'river', setDataLoading);
-  const { data: encroachmentData, error: encroachmentError } = useGeoJSONData('/encroachments.geojson', 'encroachments', setDataLoading);
-
-  // Stabilize Cesium Providers
-  const terrainProvider = useMemo(() => {
-    if (CESIUM_ION_TOKEN) {
-      try {
-        return IonResource.fromAssetId(4417636);
-      } catch (e) {
-        console.error("Failed to create terrain provider", e);
-        return undefined;
-      }
+  // Set mapLoading false when terrain is loaded
+  useEffect(() => {
+    if (terrainLoaded && mapLoading) {
+      setMapLoading(false);
     }
-    return undefined;
+  }, [terrainLoaded, mapLoading]);
+
+  // Load terrain provider asynchronously with proper handling
+  useEffect(() => {
+    let mounted = true;
+    
+    const loadTerrain = async () => {
+      console.log('[DEBUG] Starting terrain provider initialization...');
+      
+      if (!CESIUM_ION_TOKEN) {
+        console.log('[DEBUG] No Ion token - using ellipsoid terrain');
+        if (mounted) {
+          terrainProviderRef.current = new EllipsoidTerrainProvider();
+          setTerrainLoaded(true);
+        }
+        return;
+      }
+      
+      try {
+        console.log('[DEBUG] Creating Ion terrain provider...');
+        const provider = await CesiumTerrainProvider.fromIonAssetId(4417636, {
+          accessToken: CESIUM_ION_TOKEN,
+          requestVertexNormals: false,
+        });
+        
+        if (mounted) {
+          console.log('[DEBUG] Ion terrain provider created successfully');
+          terrainProviderRef.current = provider;
+          setTerrainLoaded(true);
+        }
+      } catch (err) {
+        console.warn('[DEBUG] Ion terrain failed, falling back to ellipsoid:', err.message);
+        if (mounted) {
+          terrainProviderRef.current = new EllipsoidTerrainProvider();
+          setTerrainLoaded(true);
+        }
+      }
+    };
+    
+    loadTerrain();
+    
+    return () => {
+      mounted = false;
+    };
   }, []);
 
+  // Stable imagery provider
   const imageryProvider = useMemo(() => {
-    // Always use ArcGIS or OSM to ensure map renders even if Token/Bing fails
+    console.log('[DEBUG] Creating ArcGIS World Imagery provider...');
+    // Always use ArcGIS to ensure map renders even if Token/Bing fails
     return new ArcGisMapServerImageryProvider({
       url: 'https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer'
     });
   }, []);
+
+  // Load GeoJSON Data for layers
+  const { data: buildingsData, error: buildingsError } = useGeoJSONData('/buildings_all.geojson', 'buildings', setDataLoading);
+  const { data: riverData, error: riverError } = useGeoJSONData('/river.geojson', 'river', setDataLoading);
+  const { data: encroachmentData, error: encroachmentError } = useGeoJSONData('/encroachments.geojson', 'encroachments', setDataLoading);
 
   // Aggregate errors
   useEffect(() => {
@@ -222,6 +272,42 @@ function App() {
   // Check if all map data is loaded
   const isDataLoaded = !dataLoading.buildings && !dataLoading.river && !dataLoading.encroachments;
 
+  // Force camera to Varanasi and ensure Earth is visible
+  useEffect(() => {
+    if (viewerRef.current && viewerRef.current.camera) {
+      console.log('[DEBUG] Forcing camera to Varanasi...');
+      
+      const viewer = viewerRef.current;
+      
+      // Ensure globe is visible
+      if (viewer.scene && viewer.scene.globe) {
+        viewer.scene.globe.show = true;
+        viewer.scene.globe.enableLighting = false; // Disable lighting to prevent skyAtmosphere errors
+      }
+      
+      // Disable skybox if it exists
+      if (viewer.scene && viewer.scene.skyBox) {
+        viewer.scene.skyBox.show = false;
+      }
+      
+      // Fly to Varanasi
+      viewer.camera.flyTo({
+        destination: Cartesian3.fromDegrees(VARANASI_LONGITUDE, VARANASI_LATITUDE, VARANASI_HEIGHT),
+        orientation: {
+          heading: CesiumMath.toRadians(0),
+          pitch: CesiumMath.toRadians(-30),
+          roll: 0,
+        },
+        duration: 0,
+        complete: () => {
+          console.log('[DEBUG] Camera forced to Varanasi:', 
+            viewer.camera.positionCartographic.longitude * (180/Math.PI), 
+            viewer.camera.positionCartographic.latitude * (180/Math.PI));
+        }
+      });
+    }
+  }, [mapLoading]);
+
   return (
     <div className="w-screen h-screen relative overflow-hidden">
       {/* Loading Overlay */}
@@ -245,10 +331,10 @@ function App() {
         </div>
       )}
 
-      {/* 3D Viewer */}
+      {/* 3D Viewer - Only render terrain after it's loaded to prevent crashes */}
       <Viewer
         ref={viewerRef}
-        terrainProvider={terrainProvider}
+        terrainProvider={terrainLoaded ? terrainProviderRef.current : undefined}
         baseLayerPicker={false}
         geocoder={false}
         homeButton={false}
@@ -262,22 +348,46 @@ function App() {
         selectionIndicator={true}
         className="w-full h-full"
         imageryProvider={imageryProvider}
+        skyBox={false} // Disable skybox to prevent stars
+        skyAtmosphere={false} // Disable atmosphere to prevent setDynamicLighting errors
         onTerrainProviderReady={() => {
-          console.log('Terrain provider ready');
-          setMapLoading(false);
+          console.log('[DEBUG] Terrain provider ready event fired');
+          setTerrainLoaded(true);
+        }}
+        onViewerInitialized={(viewer) => {
+          console.log('[DEBUG] Viewer initialized');
+          // Force disable any space rendering
+          if (viewer.scene && viewer.scene.skyBox) {
+            viewer.scene.skyBox.show = false;
+          }
+          viewer.scene.globe.show = true;
+          
+          // Safely disable skyAtmosphere dynamic lighting to prevent errors
+          // The setDynamicLighting method doesn't exist in all CesiumJS versions
+          try {
+            if (viewer.scene.skyAtmosphere) {
+              // Try to disable dynamic lighting if the property exists
+              if ('dynamicLightingEnabled' in viewer.scene.skyAtmosphere) {
+                viewer.scene.skyAtmosphere.dynamicLightingEnabled = false;
+              }
+              // Some versions use hueShift or other properties
+              if ('hueShift' in viewer.scene.skyAtmosphere) {
+                viewer.scene.skyAtmosphere.hueShift = 0;
+              }
+            }
+          } catch (e) {
+            console.log('[DEBUG] SkyAtmosphere configuration skipped:', e.message);
+          }
+        }}
+        defaultViewFrom={{
+          destination: Cartesian3.fromDegrees(VARANASI_LONGITUDE, VARANASI_LATITUDE, VARANASI_HEIGHT),
+          orientation: {
+            heading: CesiumMath.toRadians(0),
+            pitch: CesiumMath.toRadians(-30),
+            roll: 0,
+          },
         }}
       >
-        <CameraFlyTo
-          destination={Cartesian3.fromDegrees(VARANASI_LONGITUDE, VARANASI_LATITUDE, 4000)}
-          orientation={{
-            heading: CesiumMath.toRadians(0),
-            pitch: CesiumMath.toRadians(-45),
-            roll: 0,
-          }}
-          duration={3}
-          onComplete={() => setMapLoading(false)}
-        />
-        
         {/* Render Layers if map is ready to avoid race conditions */}
         {riverData && <RiverLayer data={riverData} waterLevelRef={waterLevelRef} />}
         {buildingsData && <BuildingLayer data={buildingsData} waterLevelRef={waterLevelRef} />}
