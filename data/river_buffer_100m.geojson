@@ -1,0 +1,9 @@
+{
+"type": "FeatureCollection",
+"name": "river_buffer_100m",
+"crs": { "type": "name", "properties": { "name": "urn:ogc:def:crs:EPSG::32644" } },
+"xy_coordinate_resolution": 1e-15,
+"features": [
+
+]
+}
