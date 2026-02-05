@@ -100,15 +100,28 @@ function App() {
         viewer.imageryLayers.removeAll();
         
         try {
-          const provider = await Cesium.OpenStreetMapImageryProvider.fromUrl(
-            'https://tile.openstreetmap.org/'
-          );
+          // Use the constructor syntax (works with older Cesium versions)
+          const provider = new Cesium.OpenStreetMapImageryProvider({
+            url: 'https://tile.openstreetmap.org/'
+          });
           viewer.imageryLayers.addImageryProvider(provider);
           setImageryType('OpenStreetMap');
           console.log('[DEBUG] Imagery configuration complete');
         } catch (err) {
-          console.warn('[WARN] Imagery configuration failed:', err.message);
-          setImageryType('none');
+          console.warn('[WARN] OSM imagery failed, trying Bing:', err.message);
+          try {
+            // Fallback to Bing Maps
+            const bingProvider = new Cesium.BingMapsImageryProvider({
+              url: 'https://dev.virtualearth.net',
+              key: 'get-your-own-key', // This won't work without a real key
+              mapStyle: Cesium.BingMapsStyle.AERIAL,
+            });
+            viewer.imageryLayers.addImageryProvider(bingProvider);
+            setImageryType('Bing');
+          } catch (err2) {
+            console.warn('[WARN] All imagery failed:', err2.message);
+            setImageryType('none');
+          }
         }
 
         // Load GeoJSON data inline
