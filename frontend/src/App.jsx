@@ -60,7 +60,10 @@ function App() {
   useEffect(() => {
     console.log('[DEBUG] Checking for Viewer canvas...');
     const checkCanvas = setInterval(() => {
-      const canvas = document.querySelector('canvas.cesium-widget-canvas');
+      // Try multiple selectors for the Cesium canvas
+      const canvas = document.querySelector('canvas') || 
+                     document.querySelector('.cesium-widget-canvas') ||
+                     document.querySelector('.cesium-viewer-canvas');
       if (canvas) {
         console.log('[DEBUG] Cesium canvas found - Viewer is rendering');
         clearInterval(checkCanvas);
@@ -125,9 +128,12 @@ function App() {
   // Fly camera with delay - decoupled from handleReady
   const flyToVaranasi = useCallback((viewer) => {
     console.log('[DEBUG] Scheduling camera flyTo...');
+    // Handle resium wrapper
+    const cesiumViewer = viewer.cesiumElement || viewer;
+    
     setTimeout(() => {
       try {
-        viewer.camera.flyTo({
+        cesiumViewer.camera.flyTo({
           destination: Cesium.Cartesian3.fromDegrees(VARANASI_LONGITUDE, VARANASI_LATITUDE, VARANASI_HEIGHT),
           orientation: {
             heading: Cesium.Math.toRadians(0),
@@ -205,21 +211,51 @@ function App() {
 
   // Handle viewer ready
   const handleReady = useCallback(async (viewer) => {
-    console.log('[DEBUG] Viewer onReady callback triggered - viewer:', viewer);
+    console.log('[DEBUG] Viewer onReady callback triggered');
     
-    // Explicitly set the ref
-    viewerRef.current = viewer;
-    setViewerReady(true);
-
+    // Extract the actual Cesium Viewer - handle both cases
+    let cesiumViewer = viewer;
+    if (viewer.cesiumElement) {
+      cesiumViewer = viewer.cesiumElement;
+    }
+    
+    console.log('[DEBUG] Cesium viewer:', typeof cesiumViewer);
+    console.log('[DEBUG] cesiumViewer.scene:', cesiumViewer.scene);
+    
+    // Wait for Cesium Viewer to be fully ready
+    const waitForViewer = () => {
+      return new Promise((resolve) => {
+        const checkReady = setInterval(() => {
+          if (cesiumViewer && cesiumViewer.scene && cesiumViewer.scene.globe) {
+            clearInterval(checkReady);
+            resolve(cesiumViewer);
+          }
+        }, 100);
+        
+        // Timeout after 10 seconds
+        setTimeout(() => {
+          clearInterval(checkReady);
+          resolve(cesiumViewer); // Resolve anyway after timeout
+        }, 10000);
+      });
+    };
+    
     try {
+      const readyViewer = await waitForViewer();
+      console.log('[DEBUG] Cesium viewer is ready');
+      
+      // Update the ref
+      viewerRef.current = readyViewer;
+      setViewerReady(true);
+
       // Configure scene
-      viewer.scene.globe.show = true;
-      viewer.scene.skyBox.show = false;
-      viewer.scene.skyAtmosphere.show = false;
+      readyViewer.scene.globe.show = true;
+      readyViewer.scene.skyBox.show = false;
+      readyViewer.scene.skyAtmosphere.show = false;
 
       // Configure imagery with timeout wrapper
       console.log('[DEBUG] Starting imagery configuration with 3s timeout...');
-      const imageryPromise = configureImagery(viewer);
+      const imageryPromise = configureImagery(readyViewer);
       const imageryTimeout = new Promise((_, reject) => 
         setTimeout(() => reject(new Error('Imagery configuration timeout')), 3000)
       );
@@ -229,7 +265,7 @@ function App() {
 
       // Load GeoJSON data with timeout
       console.log('[DEBUG] Starting GeoJSON data loading with 5s timeout...');
-      const geojsonPromise = loadGeoJSONData(viewer);
+      const geojsonPromise = loadGeoJSONData(readyViewer);
       const geojsonTimeout = new Promise((_, reject) => 
         setTimeout(() => reject(new Error('GeoJSON loading timeout')), 5000)
       );
@@ -660,7 +696,21 @@ function App() {
 
       {/* 3D Viewer - Minimal test config */}
       <Viewer
-        ref={viewerRef}
+        ref={(element) => {
+          console.log('[DEBUG] Viewer ref callback fired:', element ? 'element provided' : 'no element');
+          if (element) {
+            // Resium wraps the Cesium Viewer - extract cesiumElement
+            const cesiumViewer = element.cesiumElement || element;
+            viewerRef.current = cesiumViewer;
+            console.log('[DEBUG] Viewer ref set directly');
+            
+            // Trigger handleReady if it hasn't fired yet
+            if (!viewerReady) {
+              console.log('[DEBUG] Triggering handleReady from ref callback');
+              handleReady(element);
+            }
+          }
+        }}
         terrainProvider={undefined}
         baseLayerPicker={false}
         geocoder={false}
@@ -677,13 +727,8 @@ function App() {
         skyBox={false}
         skyAtmosphere={false}
         onReady={(viewer) => {
-          console.log('[DEBUG] Viewer onReady callback triggered - viewer:', typeof viewer);
-          viewerRef.current = viewer;
-          setViewerReady(true);
+          console.log('[DEBUG] Viewer onReady callback triggered');
           handleReady(viewer);
-        }}
-        onClick={(position) => {
-          console.log('[DEBUG] Viewer clicked - Viewer exists!');
         }}
       />
 

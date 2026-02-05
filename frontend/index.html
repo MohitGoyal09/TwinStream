@@ -5,6 +5,13 @@
     <link rel="icon" type="image/svg+xml" href="/vite.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>TwinStream - Flood Prediction</title>
+    <!-- Configure Cesium base URL BEFORE loading Cesium -->
+    <script>
+      window.CESIUM_BASE_URL = 'https://cdn.jsdelivr.net/npm/cesium@1.113.0/Build/Cesium/';
+    </script>
+    <!-- Cesium from jsdelivr CDN (supports CORS) -->
+    <script src="https://cdn.jsdelivr.net/npm/cesium@1.113.0/Build/Cesium/Cesium.js"></script>
+    <link href="https://cdn.jsdelivr.net/npm/cesium@1.113.0/Build/Cesium/Widgets/widgets.css" rel="stylesheet">
   </head>
   <body>
     <div id="root"></div>
