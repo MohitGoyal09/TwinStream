@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { Viewer } from 'resium';
 import axios from 'axios';
+import proj4 from 'proj4';
 import './index.css';
 
 // Cesium will be available globally via vite-plugin-cesium
@@ -14,22 +15,30 @@ const VARANASI_LONGITUDE = 83.0103;
 const VARANASI_LATITUDE = 25.3176;
 const VARANASI_HEIGHT = 5000;
 
-// UTM to WGS84 transformation using simple offset approximation for UTM Zone 44N
+// Define coordinate systems for UTM Zone 44N and WGS84
+// EPSG:32644 - WGS 84 / UTM zone 44N
+proj4.defs('EPSG:32644', '+proj=utm +zone=44 +datum=WGS84 +units=m +no_defs');
+// EPSG:4326 - WGS84 (lat/lon)
+proj4.defs('EPSG:4326', '+proj=longlat +datum=WGS84 +no_defs');
+
+// UTM to WGS84 transformation using proj4
 function utmToWgs84(utmEasting, utmNorthing) {
-  const OFFSET_EASTING = -320000;
-  const OFFSET_NORTHING = 2800000;
-  
-  const wgs84Easting = utmEasting + OFFSET_EASTING;
-  const wgs84Northing = utmNorthing + OFFSET_NORTHING;
-  
-  return {
-    longitude: wgs84Easting / 100000,
-    latitude: wgs84Northing / 100000,
-  };
+  try {
+    const [longitude, latitude] = proj4('EPSG:32644', 'EPSG:4326', [utmEasting, utmNorthing]);
+    return { longitude, latitude };
+  } catch (err) {
+    console.error('[ERROR] proj4 transformation failed:', err);
+    // Fallback to approximate calculation
+    return {
+      longitude: 83.0 + (utmEasting - 697000) / 100000,
+      latitude: 25.3 + (utmNorthing - 2800000) / 100000,
+    };
+  }
 }
 
 function App() {
   const viewerRef = useRef(null);
+  const initializingRef = useRef(false); // Track if initialization has started
   const [viewerReady, setViewerReady] = useState(false);
   const [waterLevel, setWaterLevel] = useState(115);
   const [rainfall, setRainfall] = useState(Array(7).fill(0));
@@ -56,28 +65,187 @@ function App() {
     waterLevelRef.current = waterLevel;
   }, [waterLevel]);
 
-  // Debug: Check if Viewer canvas exists
+  // Effect to initialize viewer when ref is set and viewer is ready
   useEffect(() => {
-    console.log('[DEBUG] Checking for Viewer canvas...');
-    const checkCanvas = setInterval(() => {
-      // Try multiple selectors for the Cesium canvas
-      const canvas = document.querySelector('canvas') || 
-                     document.querySelector('.cesium-widget-canvas') ||
-                     document.querySelector('.cesium-viewer-canvas');
-      if (canvas) {
-        console.log('[DEBUG] Cesium canvas found - Viewer is rendering');
-        clearInterval(checkCanvas);
-      } else {
-        console.log('[DEBUG] No Cesium canvas found yet');
-      }
-    }, 1000);
+    // Only run if viewerReady is true and not already initializing
+    if (!viewerReady || initializingRef.current) return;
     
-    return () => clearInterval(checkCanvas);
-  }, []);
+    const viewer = viewerRef.current;
+    
+    // Check if viewer is fully ready
+    if (!viewer || 
+        !viewer.scene || 
+        !viewer.scene.globe || 
+        !viewer.dataSources || 
+        !viewer.imageryLayers ||
+        viewer.isDestroyed?.()) {
+      return;
+    }
+    
+    console.log('[DEBUG] Viewer is ready in effect - starting initialization');
+    initializingRef.current = true;
+    
+    // Async initialization
+    const doInit = async () => {
+      try {
+        // Set up scene
+        viewer.scene.globe.show = true;
+        if (viewer.scene.skyBox) viewer.scene.skyBox.show = false;
+        if (viewer.scene.skyAtmosphere) viewer.scene.skyAtmosphere.show = false;
+        console.log('[DEBUG] Scene configured');
+
+        // Configure imagery
+        console.log('[DEBUG] Starting imagery configuration...');
+        // Remove all existing layers
+        viewer.imageryLayers.removeAll();
+        
+        try {
+          const provider = await Cesium.OpenStreetMapImageryProvider.fromUrl(
+            'https://tile.openstreetmap.org/'
+          );
+          viewer.imageryLayers.addImageryProvider(provider);
+          setImageryType('OpenStreetMap');
+          console.log('[DEBUG] Imagery configuration complete');
+        } catch (err) {
+          console.warn('[WARN] Imagery configuration failed:', err.message);
+          setImageryType('none');
+        }
+
+        // Load GeoJSON data inline
+        console.log('[DEBUG] Starting GeoJSON data loading...');
+        
+        const files = [
+          { url: '/buildings_all.geojson', name: 'Buildings' },
+          { url: '/river.geojson', name: 'River' },
+          { url: '/encroachments.geojson', name: 'Encroachments' },
+        ];
+
+        for (const file of files) {
+          try {
+            console.log(`[DEBUG] Loading ${file.name}...`);
+            const response = await fetch(file.url);
+            if (!response.ok) {
+              throw new Error(`Failed to fetch ${file.url}: ${response.status}`);
+            }
+            const geojson = await response.json();
+            console.log(`[DEBUG] ${file.name} fetched - ${geojson.features?.length || 0} features`);
+
+            // Transform coordinates if needed
+            let transformedGeojson = geojson;
+            
+            // Check if transformation is needed (UTM coordinates are > 1000)
+            if (geojson.features && geojson.features.length > 0) {
+              const geometry = geojson.features[0].geometry;
+              let testValue = null;
+              
+              if (geometry.type === 'MultiPolygon') {
+                testValue = geometry.coordinates[0]?.[0]?.[0]?.[0];
+              } else if (geometry.type === 'Polygon') {
+                testValue = geometry.coordinates[0]?.[0]?.[0];
+              } else if (geometry.type === 'LineString') {
+                testValue = geometry.coordinates[0]?.[0];
+              }
+              
+              if (testValue && testValue > 1000) {
+                console.log('[DEBUG] Transforming UTM to WGS84, sample:', testValue);
+                
+                const transformCoord = (coord) => {
+                  const [lon, lat] = proj4('EPSG:32644', 'EPSG:4326', [coord[0], coord[1]]);
+                  return [lon, lat];
+                };
+                const transformRing = (ring) => ring.map(transformCoord);
+                const transformPolygon = (polygon) => polygon.map(transformRing);
+                
+                transformedGeojson = {
+                  ...geojson,
+                  features: geojson.features.map(feature => {
+                    let transformedCoords;
+                    const geomType = feature.geometry.type;
+                    
+                    if (geomType === 'Polygon') {
+                      transformedCoords = transformPolygon(feature.geometry.coordinates);
+                    } else if (geomType === 'MultiPolygon') {
+                      transformedCoords = feature.geometry.coordinates.map(transformPolygon);
+                    } else if (geomType === 'LineString') {
+                      transformedCoords = transformRing(feature.geometry.coordinates);
+                    } else {
+                      transformedCoords = feature.geometry.coordinates;
+                    }
+                    
+                    return {
+                      ...feature,
+                      geometry: { ...feature.geometry, coordinates: transformedCoords }
+                    };
+                  })
+                };
+                console.log('[DEBUG] Transformation complete');
+              }
+            }
+            
+            // Remove the CRS property as Cesium doesn't understand UTM CRS definitions
+            // We've already transformed to WGS84 or the data is already in WGS84
+            if (transformedGeojson.crs) {
+              delete transformedGeojson.crs;
+              console.log('[DEBUG] Removed CRS property from GeoJSON');
+            }
+
+            const dataSource = await Cesium.GeoJsonDataSource.load(transformedGeojson, {
+              stroke: Cesium.Color.CYAN,
+              fill: Cesium.Color.CYAN.withAlpha(0.5),
+              strokeWidth: 2,
+              clampToGround: true,
+            });
+
+            await viewer.dataSources.add(dataSource);
+            console.log(`[DEBUG] ${file.name} added to viewer with ${dataSource.entities.values.length} entities`);
+
+            // Style entities
+            const entities = dataSource.entities.values;
+            for (let i = 0; i < entities.length; i++) {
+              const entity = entities[i];
+              if (file.url.includes('buildings') && entity.polygon) {
+                entity.polygon.material = Cesium.Color.CYAN.withAlpha(0.7);
+                entity.polygon.outline = true;
+                entity.polygon.outlineColor = Cesium.Color.CYAN;
+              } else if (file.url.includes('river') && entity.polyline) {
+                entity.polyline.material = Cesium.Color.BLUE.withAlpha(0.9);
+                entity.polyline.width = 5;
+              } else if (file.url.includes('encroachments') && entity.polygon) {
+                entity.polygon.material = Cesium.Color.RED.withAlpha(0.2);
+                entity.polygon.outline = true;
+                entity.polygon.outlineColor = Cesium.Color.RED;
+              }
+            }
+            console.log(`[DEBUG] ${file.name} styling complete`);
+          } catch (err) {
+            console.error(`[ERROR] Failed to load ${file.name}:`, err);
+          }
+        }
+        
+        console.log('[DEBUG] GeoJSON loading complete');
+        setMapLoaded(true);
+        console.log('[DEBUG] Map initialization complete');
+
+      } catch (err) {
+        console.error('[ERROR] Failed to configure viewer:', err);
+        setError(err.message);
+        initializingRef.current = false;
+        setMapLoaded(true);
+      }
+    };
+    
+    doInit();
+  }, [viewerReady]); // Run when viewerReady changes
 
   // Configure imagery with multiple fallback options
   const configureImagery = useCallback(async (viewer) => {
     console.log('[DEBUG] configureImagery called');
+    
+    // Guard: ensure viewer and imageryLayers are available
+    if (!viewer || !viewer.imageryLayers) {
+      console.warn('[WARN] Cannot configure imagery - viewer or imageryLayers not available');
+      return;
+    }
     
     // Remove all existing layers
     viewer.imageryLayers.removeAll();
@@ -159,6 +327,12 @@ function App() {
 
   // Load GeoJSON data
   const loadGeoJSONData = useCallback(async (viewer) => {
+    // Guard: ensure viewer and dataSources are available
+    if (!viewer || !viewer.dataSources) {
+      console.warn('[WARN] Cannot load GeoJSON - viewer or dataSources not available');
+      return;
+    }
+    
     const files = [
       { url: '/buildings_all.geojson', name: 'Buildings' },
       { url: '/river.geojson', name: 'River' },
@@ -173,105 +347,110 @@ function App() {
           throw new Error(`Failed to fetch ${file.url}: ${response.status}`);
         }
         const geojson = await response.json();
+        console.log(`[DEBUG] ${file.name} fetched - ${geojson.features?.length || 0} features`);
 
         const transformedGeojson = transformGeoJSONIfNeeded(geojson);
+        
+        // Log a sample coordinate to verify transformation
+        if (transformedGeojson.features?.length > 0) {
+          const firstCoords = transformedGeojson.features[0].geometry.coordinates;
+          console.log(`[DEBUG] ${file.name} first coord sample:`, 
+            Array.isArray(firstCoords[0]) ? 
+              (Array.isArray(firstCoords[0][0]) ? firstCoords[0][0][0] : firstCoords[0][0]) :
+              firstCoords[0]
+          );
+        }
 
         const dataSource = await Cesium.GeoJsonDataSource.load(transformedGeojson, {
-          stroke: Cesium.Math.toRadians(255),
-          fill: Cesium.Math.toRadians(0, 0, 0, 0),
+          stroke: Cesium.Color.CYAN,
+          fill: Cesium.Color.CYAN.withAlpha(0.5),
           strokeWidth: 2,
+          clampToGround: true,
         });
 
         await viewer.dataSources.add(dataSource);
-        console.log(`[DEBUG] ${file.name} loaded successfully`);
+        console.log(`[DEBUG] ${file.name} added to viewer with ${dataSource.entities.values.length} entities`);
 
         const entities = dataSource.entities.values;
+        console.log(`[DEBUG] Styling ${entities.length} ${file.name} entities...`);
+        
         for (let i = 0; i < entities.length; i++) {
           const entity = entities[i];
           if (file.url.includes('buildings')) {
-            entity.polygon.material = Cesium.Color.fromCssColorString('rgba(0, 200, 255, 0.7)');
-            entity.polygon.outline = true;
-            entity.polygon.outlineColor = Cesium.Color.fromCssColorString('rgba(0, 150, 200, 1.0)');
-            entity.polygon.outlineWidth = 1;
+            if (entity.polygon) {
+              entity.polygon.material = Cesium.Color.CYAN.withAlpha(0.7);
+              entity.polygon.outline = true;
+              entity.polygon.outlineColor = Cesium.Color.CYAN;
+              entity.polygon.outlineWidth = 1;
+            }
           } else if (file.url.includes('river')) {
-            entity.polyline.material = Cesium.Color.fromCssColorString('rgba(0, 128, 255, 0.9)');
-            entity.polyline.width = 5;
+            if (entity.polyline) {
+              entity.polyline.material = Cesium.Color.BLUE.withAlpha(0.9);
+              entity.polyline.width = 5;
+            }
           } else if (file.url.includes('encroachments')) {
-            entity.polygon.material = Cesium.Color.fromCssColorString('rgba(255, 0, 0, 0.2)');
-            entity.polygon.outline = true;
-            entity.polygon.outlineColor = Cesium.Color.RED;
-            entity.polygon.outlineWidth = 2;
+            if (entity.polygon) {
+              entity.polygon.material = Cesium.Color.RED.withAlpha(0.2);
+              entity.polygon.outline = true;
+              entity.polygon.outlineColor = Cesium.Color.RED;
+              entity.polygon.outlineWidth = 2;
+            }
           }
         }
+        console.log(`[DEBUG] ${file.name} styling complete`);
       } catch (err) {
         console.error(`[ERROR] Failed to load ${file.name}:`, err);
       }
     }
   }, []);
 
-  // Handle viewer ready
-  const handleReady = useCallback(async (viewer) => {
-    console.log('[DEBUG] Viewer onReady callback triggered');
+  // Initialize the viewer once it's ready
+  const initializeViewer = useCallback(async (viewer) => {
+    console.log('[DEBUG] initializeViewer called');
     
-    // Extract the actual Cesium Viewer - handle both cases
-    let cesiumViewer = viewer;
-    if (viewer.cesiumElement) {
-      cesiumViewer = viewer.cesiumElement;
+    // Skip if already initialized or initializing (use ref for synchronous check)
+    if (initializingRef.current) {
+      console.log('[DEBUG] Viewer already initializing/ready, skipping re-initialization');
+      return;
     }
-    
-    console.log('[DEBUG] Cesium viewer:', typeof cesiumViewer);
-    console.log('[DEBUG] cesiumViewer.scene:', cesiumViewer.scene);
-    
-    // Wait for Cesium Viewer to be fully ready
-    const waitForViewer = () => {
-      return new Promise((resolve) => {
-        const checkReady = setInterval(() => {
-          if (cesiumViewer && cesiumViewer.scene && cesiumViewer.scene.globe) {
-            clearInterval(checkReady);
-            resolve(cesiumViewer);
-          }
-        }, 100);
-        
-        // Timeout after 10 seconds
-        setTimeout(() => {
-          clearInterval(checkReady);
-          resolve(cesiumViewer); // Resolve anyway after timeout
-        }, 10000);
-      });
-    };
+    initializingRef.current = true;
     
     try {
-      const readyViewer = await waitForViewer();
-      console.log('[DEBUG] Cesium viewer is ready');
+      console.log('[DEBUG] Cesium viewer is ready - starting configuration');
       
-      // Update the ref
-      viewerRef.current = readyViewer;
+      // Update the ref and state
+      viewerRef.current = viewer;
       setViewerReady(true);
 
       // Configure scene
-      readyViewer.scene.globe.show = true;
-      readyViewer.scene.skyBox.show = false;
-      readyViewer.scene.skyAtmosphere.show = false;
+      if (viewer.scene && viewer.scene.globe) {
+        viewer.scene.globe.show = true;
+        console.log('[DEBUG] Globe configured');
+      }
+      if (viewer.scene && viewer.scene.skyBox) {
+        viewer.scene.skyBox.show = false;
+      }
+      if (viewer.scene && viewer.scene.skyAtmosphere) {
+        viewer.scene.skyAtmosphere.show = false;
+      }
 
-      // Configure imagery with timeout wrapper
-      console.log('[DEBUG] Starting imagery configuration with 3s timeout...');
-      const imageryPromise = configureImagery(readyViewer);
-      const imageryTimeout = new Promise((_, reject) => 
-        setTimeout(() => reject(new Error('Imagery configuration timeout')), 3000)
-      );
-      
-      await Promise.race([imageryPromise, imageryTimeout]);
-      console.log('[DEBUG] Imagery configuration complete');
+      // Configure imagery
+      console.log('[DEBUG] Starting imagery configuration...');
+      try {
+        await configureImagery(viewer);
+        console.log('[DEBUG] Imagery configuration complete');
+      } catch (err) {
+        console.warn('[WARN] Imagery configuration failed:', err.message);
+      }
 
-      // Load GeoJSON data with timeout
-      console.log('[DEBUG] Starting GeoJSON data loading with 5s timeout...');
-      const geojsonPromise = loadGeoJSONData(readyViewer);
-      const geojsonTimeout = new Promise((_, reject) => 
-        setTimeout(() => reject(new Error('GeoJSON loading timeout')), 5000)
-      );
-      
-      await Promise.race([geojsonPromise, geojsonTimeout]);
-      console.log('[DEBUG] GeoJSON loading complete');
+      // Load GeoJSON data
+      console.log('[DEBUG] Starting GeoJSON data loading...');
+      try {
+        await loadGeoJSONData(viewer);
+        console.log('[DEBUG] GeoJSON loading complete');
+      } catch (err) {
+        console.warn('[WARN] GeoJSON loading failed:', err.message);
+      }
 
       setMapLoaded(true);
       console.log('[DEBUG] Map initialization complete - overlay will be removed');
@@ -279,6 +458,8 @@ function App() {
     } catch (err) {
       console.error('[ERROR] Failed to configure viewer:', err.message);
       setError(err.message);
+      // Reset initializing ref to allow retry attempts
+      initializingRef.current = false;
       // Still mark as loaded so user can see the map
       setMapLoaded(true);
       console.log('[DEBUG] Error occurred - forced map loaded via error handler');
@@ -289,41 +470,71 @@ function App() {
   const transformGeoJSONIfNeeded = (geojson) => {
     let needsTransform = false;
     
+    // Check first feature to detect if coordinates need transformation
     if (geojson.features && geojson.features.length > 0) {
-      const coords = geojson.features[0].geometry.coordinates;
-      const testCoord = Array.isArray(coords[0]) ? coords[0][0] : coords[0];
-      if (testCoord && testCoord > 1000) {
+      const geometry = geojson.features[0].geometry;
+      let testValue = null;
+      
+      // Navigate to actual coordinate values based on geometry type
+      if (geometry.type === 'Point') {
+        testValue = geometry.coordinates[0];
+      } else if (geometry.type === 'LineString') {
+        testValue = geometry.coordinates[0]?.[0];
+      } else if (geometry.type === 'Polygon') {
+        testValue = geometry.coordinates[0]?.[0]?.[0];
+      } else if (geometry.type === 'MultiPolygon') {
+        testValue = geometry.coordinates[0]?.[0]?.[0]?.[0];
+      }
+      
+      // UTM coordinates are typically in the hundreds of thousands
+      if (testValue && testValue > 1000) {
         needsTransform = true;
+        console.log('[DEBUG] Detected UTM coordinates, will transform. Sample value:', testValue);
       }
     }
 
-    if (!needsTransform) return geojson;
+    if (!needsTransform) {
+      console.log('[DEBUG] Coordinates appear to be WGS84, no transformation needed');
+      return geojson;
+    }
 
-    console.log('[DEBUG] Transforming UTM coordinates to WGS84');
+    console.log('[DEBUG] Transforming UTM coordinates to WGS84...');
+    
+    // Helper to transform a single coordinate pair
+    const transformCoord = (coord) => {
+      const wgs84 = utmToWgs84(coord[0], coord[1]);
+      return [wgs84.longitude, wgs84.latitude];
+    };
+    
+    // Helper to transform a ring (array of coordinates)
+    const transformRing = (ring) => ring.map(transformCoord);
+    
+    // Helper to transform a polygon (array of rings)
+    const transformPolygon = (polygon) => polygon.map(transformRing);
 
     const transformed = {
       type: geojson.type,
       features: geojson.features.map(feature => {
         let transformedCoords;
+        const geomType = feature.geometry.type;
         
-        if (feature.geometry.type === 'Polygon') {
-          transformedCoords = [feature.geometry.coordinates[0].map(coord => {
-            const wgs84 = utmToWgs84(coord[0], coord[1]);
-            return [wgs84.longitude, wgs84.latitude];
-          })];
-        } else if (feature.geometry.type === 'MultiPolygon') {
-          transformedCoords = feature.geometry.coordinates.map(polygon => {
-            return polygon[0].map(coord => {
-              const wgs84 = utmToWgs84(coord[0], coord[1]);
-              return [wgs84.longitude, wgs84.latitude];
-            });
-          });
-        } else if (feature.geometry.type === 'LineString') {
-          transformedCoords = feature.geometry.coordinates.map(coord => {
-            const wgs84 = utmToWgs84(coord[0], coord[1]);
-            return [wgs84.longitude, wgs84.latitude];
-          });
-        } else {
+        try {
+          if (geomType === 'Point') {
+            transformedCoords = transformCoord(feature.geometry.coordinates);
+          } else if (geomType === 'LineString') {
+            transformedCoords = transformRing(feature.geometry.coordinates);
+          } else if (geomType === 'Polygon') {
+            transformedCoords = transformPolygon(feature.geometry.coordinates);
+          } else if (geomType === 'MultiPolygon') {
+            // MultiPolygon: array of polygons, each polygon is array of rings
+            transformedCoords = feature.geometry.coordinates.map(transformPolygon);
+          } else if (geomType === 'MultiLineString') {
+            transformedCoords = feature.geometry.coordinates.map(transformRing);
+          } else {
+            transformedCoords = feature.geometry.coordinates;
+          }
+        } catch (err) {
+          console.error('[ERROR] Failed to transform coordinates:', err, feature.geometry);
           transformedCoords = feature.geometry.coordinates;
         }
 
@@ -336,6 +547,8 @@ function App() {
         };
       })
     };
+    
+    console.log('[DEBUG] Transformation complete for', geojson.features.length, 'features');
 
     return transformed;
   };
@@ -701,13 +914,25 @@ function App() {
           if (element) {
             // Resium wraps the Cesium Viewer - extract cesiumElement
             const cesiumViewer = element.cesiumElement || element;
-            viewerRef.current = cesiumViewer;
-            console.log('[DEBUG] Viewer ref set directly');
             
-            // Trigger handleReady if it hasn't fired yet
-            if (!viewerReady) {
-              console.log('[DEBUG] Triggering handleReady from ref callback');
-              handleReady(element);
+            // Check if cesiumViewer is valid and has required properties
+            if (cesiumViewer && 
+                cesiumViewer.scene && 
+                cesiumViewer.scene.globe &&
+                cesiumViewer.dataSources &&
+                cesiumViewer.imageryLayers) {
+              
+              viewerRef.current = cesiumViewer;
+              console.log('[DEBUG] Viewer ref set with valid cesiumViewer');
+              
+              // Trigger state update to run useEffect
+              if (!viewerReady) {
+                setViewerReady(true);
+              }
+            } else {
+              // Store ref even if not fully ready, will be checked later
+              viewerRef.current = cesiumViewer;
+              console.log('[DEBUG] Viewer ref set but not fully ready yet');
             }
           }
         }}
@@ -726,10 +951,6 @@ function App() {
         style={{ width: '100%', height: '100%' }}
         skyBox={false}
         skyAtmosphere={false}
-        onReady={(viewer) => {
-          console.log('[DEBUG] Viewer onReady callback triggered');
-          handleReady(viewer);
-        }}
       />
 
       {/* Sidebar UI Overlay */}
