@@ -4,12 +4,20 @@ import cesium from 'vite-plugin-cesium';
 import tailwindcss from '@tailwindcss/vite';
 
 export default defineConfig({
-  plugins: [react(), cesium(), tailwindcss()],
+  plugins: [
+    react(),
+    cesium(),
+    tailwindcss(),
+  ],
   server: {
     port: 5173,
     host: true,
   },
   build: {
     sourcemap: true,
+  },
+  // Disable dep scan for cesium
+  optimizeDeps: {
+    include: [],
   },
 });

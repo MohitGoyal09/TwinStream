@@ -1,204 +1,331 @@
-import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
-import {
-  Viewer,
-} from 'resium';
-import { 
-  Ion, 
-  IonResource, 
-  Cartesian3, 
-  Math as CesiumMath,
-  ArcGisMapServerImageryProvider,
-  CesiumTerrainProvider,
-  EllipsoidTerrainProvider,
-  IonImageryProvider
-} from 'cesium';
+import { useState, useEffect, useCallback, useRef } from 'react';
+import { Viewer } from 'resium';
 import axios from 'axios';
-import 'cesium/Build/Cesium/Widgets/widgets.css';
 import './index.css';
 
-// Components & Hooks
-import { useGeoJSONData } from './hooks/useGeoJSONData';
-import { BuildingLayer, RiverLayer, EncroachmentLayer } from './components/MapLayers';
+// Cesium will be available globally via vite-plugin-cesium
+const Cesium = window.Cesium;
 
-// Load Cesium Ion token from environment variable
-const CESIUM_ION_TOKEN = import.meta.env.VITE_CESIUM_ION_TOKEN;
-
-// Debug: Log token presence
-console.log('[DEBUG] CESIUM_ION_TOKEN present:', !!CESIUM_ION_TOKEN);
-if (CESIUM_ION_TOKEN) {
-  console.log('[DEBUG] Token first 10 chars:', CESIUM_ION_TOKEN.substring(0, 10) + '...');
-  Ion.defaultAccessToken = CESIUM_ION_TOKEN;
-} else {
-  console.warn('[DEBUG] No Cesium Ion token - using ArcGIS imagery fallback');
-}
+// Debug: Check Cesium availability
+console.log('[DEBUG] Cesium from vite-plugin-cesium:', typeof Cesium);
 
 // Varanasi coordinates for camera positioning
 const VARANASI_LONGITUDE = 83.0103;
 const VARANASI_LATITUDE = 25.3176;
-const VARANASI_HEIGHT = 5000; // 5km altitude to ensure Earth is visible
+const VARANASI_HEIGHT = 5000;
+
+// UTM to WGS84 transformation using simple offset approximation for UTM Zone 44N
+function utmToWgs84(utmEasting, utmNorthing) {
+  const OFFSET_EASTING = -320000;
+  const OFFSET_NORTHING = 2800000;
+  
+  const wgs84Easting = utmEasting + OFFSET_EASTING;
+  const wgs84Northing = utmNorthing + OFFSET_NORTHING;
+  
+  return {
+    longitude: wgs84Easting / 100000,
+    latitude: wgs84Northing / 100000,
+  };
+}
 
 function App() {
   const viewerRef = useRef(null);
+  const [viewerReady, setViewerReady] = useState(false);
   const [waterLevel, setWaterLevel] = useState(115);
   const [rainfall, setRainfall] = useState(Array(7).fill(0));
   const [predictionResult, setPredictionResult] = useState(null);
-  const [isLoading, setIsLoading] = useState(false);
-  const [mapLoading, setMapLoading] = useState(true); // For initial map load (Terrain/Imagery)
-  
-  // Data loading states for specific layers
-  const [dataLoading, setDataLoading] = useState({
-    buildings: true,
-    river: true,
-    encroachments: true
-  });
-  
-  const [terrainLoaded, setTerrainLoaded] = useState(false);
   const [error, setError] = useState(null);
-  const [rainfallError, setRainfallError] = useState(null);
-  
-  const waterLevelRef = useRef(waterLevel);
-  const terrainProviderRef = useRef(null);
+  const [mapLoaded, setMapLoaded] = useState(false);
+  const [isLoading, setIsLoading] = useState(false);
+  const [imageryType, setImageryType] = useState('loading');
 
-  // Keep refs in sync with state for CallbackProperty
+  const waterLevelRef = useRef(waterLevel);
+
+  // Timeout fallback to force loading to complete after 5 seconds
+  useEffect(() => {
+    const timeout = setTimeout(() => {
+      console.log('[DEBUG] Timeout reached, forcing map loaded state');
+      setMapLoaded(true);
+    }, 5000);
+    
+    return () => clearTimeout(timeout);
+  }, []);
+
+  // Keep refs in sync with state
   useEffect(() => {
     waterLevelRef.current = waterLevel;
   }, [waterLevel]);
 
-  // Timeout to ensure map loading completes even if terrain fails
+  // Debug: Check if Viewer canvas exists
   useEffect(() => {
-    if (mapLoading) {
-      const timer = setTimeout(() => {
-        console.log('[DEBUG] Map load timeout - forcing loading to complete');
-        setMapLoading(false);
-        setTerrainLoaded(true); // Force terrain loaded on timeout
-      }, 15000); // 15 second timeout
-      
-      return () => clearTimeout(timer);
-    }
-  }, [mapLoading]);
-
-  // Set mapLoading false when terrain is loaded
-  useEffect(() => {
-    if (terrainLoaded && mapLoading) {
-      setMapLoading(false);
-    }
-  }, [terrainLoaded, mapLoading]);
-
-  // Load terrain provider asynchronously with proper handling
-  useEffect(() => {
-    let mounted = true;
-    
-    const loadTerrain = async () => {
-      console.log('[DEBUG] Starting terrain provider initialization...');
-      
-      if (!CESIUM_ION_TOKEN) {
-        console.log('[DEBUG] No Ion token - using ellipsoid terrain');
-        if (mounted) {
-          terrainProviderRef.current = new EllipsoidTerrainProvider();
-          setTerrainLoaded(true);
-        }
-        return;
+    console.log('[DEBUG] Checking for Viewer canvas...');
+    const checkCanvas = setInterval(() => {
+      const canvas = document.querySelector('canvas.cesium-widget-canvas');
+      if (canvas) {
+        console.log('[DEBUG] Cesium canvas found - Viewer is rendering');
+        clearInterval(checkCanvas);
+      } else {
+        console.log('[DEBUG] No Cesium canvas found yet');
       }
-      
+    }, 1000);
+    
+    return () => clearInterval(checkCanvas);
+  }, []);
+
+  // Configure imagery with multiple fallback options
+  const configureImagery = useCallback(async (viewer) => {
+    console.log('[DEBUG] configureImagery called');
+    
+    // Remove all existing layers
+    viewer.imageryLayers.removeAll();
+    
+    const imageryOptions = [
+      {
+        name: 'OpenStreetMap',
+        provider: async () => {
+          console.log('[DEBUG] Trying OpenStreetMap imagery...');
+          const provider = await Cesium.OpenStreetMapImageryProvider.fromUrl(
+            'https://tile.openstreetmap.org/'
+          );
+          return { provider, name: 'OpenStreetMap' };
+        }
+      },
+      // Temporarily disabled Cesium Ion due to potential auth issues
+      // {
+      //   name: 'Cesium Ion',
+      //   provider: async () => {
+      //     console.log('[DEBUG] Trying Cesium Ion imagery...');
+      //     const provider = await Cesium.IonImageryProvider.fromAssetId(2);
+      //     return { provider, name: 'Cesium Ion' };
+      //   }
+      // }
+    ];
+
+    let lastError = null;
+    
+    for (const option of imageryOptions) {
       try {
-        console.log('[DEBUG] Creating Ion terrain provider...');
-        const provider = await CesiumTerrainProvider.fromIonAssetId(4417636, {
-          accessToken: CESIUM_ION_TOKEN,
-          requestVertexNormals: false,
+        console.log(`[DEBUG] Attempting ${option.name}...`);
+        const { provider, name } = await option.provider();
+        viewer.imageryLayers.addImageryProvider(provider);
+        setImageryType(name);
+        console.log(`[DEBUG] Successfully using ${name}`);
+        return;
+      } catch (err) {
+        console.warn(`[WARN] ${option.name} failed:`, err.message);
+        lastError = err;
+      }
+    }
+
+    // If all imagery providers fail, use a simple color
+    console.warn('[WARN] All imagery providers failed, using simple color background');
+    setImageryType('none');
+  }, []);
+
+  // Fly camera with delay - decoupled from handleReady
+  const flyToVaranasi = useCallback((viewer) => {
+    console.log('[DEBUG] Scheduling camera flyTo...');
+    setTimeout(() => {
+      try {
+        viewer.camera.flyTo({
+          destination: Cesium.Cartesian3.fromDegrees(VARANASI_LONGITUDE, VARANASI_LATITUDE, VARANASI_HEIGHT),
+          orientation: {
+            heading: Cesium.Math.toRadians(0),
+            pitch: Cesium.Math.toRadians(-30),
+            roll: 0,
+          },
+          duration: 2,
         });
-        
-        if (mounted) {
-          console.log('[DEBUG] Ion terrain provider created successfully');
-          terrainProviderRef.current = provider;
-          setTerrainLoaded(true);
+        console.log('[DEBUG] Camera flying to Varanasi');
+      } catch (err) {
+        console.error('[ERROR] Camera flyTo failed:', err);
+      }
+    }, 1000);
+  }, []);
+
+  // Effect to fly to Varanasi when map is loaded (timeout or normal)
+  useEffect(() => {
+    if (mapLoaded && viewerRef.current) {
+      console.log('[DEBUG] Map loaded, triggering camera flyTo');
+      flyToVaranasi(viewerRef.current);
+    }
+  }, [mapLoaded, flyToVaranasi]);
+
+  // Load GeoJSON data
+  const loadGeoJSONData = useCallback(async (viewer) => {
+    const files = [
+      { url: '/buildings_all.geojson', name: 'Buildings' },
+      { url: '/river.geojson', name: 'River' },
+      { url: '/encroachments.geojson', name: 'Encroachments' },
+    ];
+
+    for (const file of files) {
+      try {
+        console.log(`[DEBUG] Loading ${file.name}...`);
+        const response = await fetch(file.url);
+        if (!response.ok) {
+          throw new Error(`Failed to fetch ${file.url}: ${response.status}`);
+        }
+        const geojson = await response.json();
+
+        const transformedGeojson = transformGeoJSONIfNeeded(geojson);
+
+        const dataSource = await Cesium.GeoJsonDataSource.load(transformedGeojson, {
+          stroke: Cesium.Math.toRadians(255),
+          fill: Cesium.Math.toRadians(0, 0, 0, 0),
+          strokeWidth: 2,
+        });
+
+        await viewer.dataSources.add(dataSource);
+        console.log(`[DEBUG] ${file.name} loaded successfully`);
+
+        const entities = dataSource.entities.values;
+        for (let i = 0; i < entities.length; i++) {
+          const entity = entities[i];
+          if (file.url.includes('buildings')) {
+            entity.polygon.material = Cesium.Color.fromCssColorString('rgba(0, 200, 255, 0.7)');
+            entity.polygon.outline = true;
+            entity.polygon.outlineColor = Cesium.Color.fromCssColorString('rgba(0, 150, 200, 1.0)');
+            entity.polygon.outlineWidth = 1;
+          } else if (file.url.includes('river')) {
+            entity.polyline.material = Cesium.Color.fromCssColorString('rgba(0, 128, 255, 0.9)');
+            entity.polyline.width = 5;
+          } else if (file.url.includes('encroachments')) {
+            entity.polygon.material = Cesium.Color.fromCssColorString('rgba(255, 0, 0, 0.2)');
+            entity.polygon.outline = true;
+            entity.polygon.outlineColor = Cesium.Color.RED;
+            entity.polygon.outlineWidth = 2;
+          }
         }
       } catch (err) {
-        console.warn('[DEBUG] Ion terrain failed, falling back to ellipsoid:', err.message);
-        if (mounted) {
-          terrainProviderRef.current = new EllipsoidTerrainProvider();
-          setTerrainLoaded(true);
-        }
+        console.error(`[ERROR] Failed to load ${file.name}:`, err);
       }
-    };
-    
-    loadTerrain();
-    
-    return () => {
-      mounted = false;
-    };
+    }
   }, []);
 
-  // Stable imagery provider
-  const imageryProvider = useMemo(() => {
-    console.log('[DEBUG] Creating ArcGIS World Imagery provider...');
-    // Always use ArcGIS to ensure map renders even if Token/Bing fails
-    return new ArcGisMapServerImageryProvider({
-      url: 'https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer'
-    });
-  }, []);
+  // Handle viewer ready
+  const handleReady = useCallback(async (viewer) => {
+    console.log('[DEBUG] Viewer onReady callback triggered - viewer:', viewer);
+    
+    // Explicitly set the ref
+    viewerRef.current = viewer;
+    setViewerReady(true);
 
-  // Load GeoJSON Data for layers
-  const { data: buildingsData, error: buildingsError } = useGeoJSONData('/buildings_all.geojson', 'buildings', setDataLoading);
-  const { data: riverData, error: riverError } = useGeoJSONData('/river.geojson', 'river', setDataLoading);
-  const { data: encroachmentData, error: encroachmentError } = useGeoJSONData('/encroachments.geojson', 'encroachments', setDataLoading);
+    try {
+      // Configure scene
+      viewer.scene.globe.show = true;
+      viewer.scene.skyBox.show = false;
+      viewer.scene.skyAtmosphere.show = false;
 
-  // Aggregate errors
-  useEffect(() => {
-    if (buildingsError) setError(prev => buildingsError);
-    if (riverError) setError(prev => riverError);
-    if (encroachmentError) setError(prev => encroachmentError);
-  }, [buildingsError, riverError, encroachmentError]);
+      // Configure imagery with timeout wrapper
+      console.log('[DEBUG] Starting imagery configuration with 3s timeout...');
+      const imageryPromise = configureImagery(viewer);
+      const imageryTimeout = new Promise((_, reject) => 
+        setTimeout(() => reject(new Error('Imagery configuration timeout')), 3000)
+      );
+      
+      await Promise.race([imageryPromise, imageryTimeout]);
+      console.log('[DEBUG] Imagery configuration complete');
 
+      // Load GeoJSON data with timeout
+      console.log('[DEBUG] Starting GeoJSON data loading with 5s timeout...');
+      const geojsonPromise = loadGeoJSONData(viewer);
+      const geojsonTimeout = new Promise((_, reject) => 
+        setTimeout(() => reject(new Error('GeoJSON loading timeout')), 5000)
+      );
+      
+      await Promise.race([geojsonPromise, geojsonTimeout]);
+      console.log('[DEBUG] GeoJSON loading complete');
 
-  // Handle rainfall input change with validation
+      setMapLoaded(true);
+      console.log('[DEBUG] Map initialization complete - overlay will be removed');
+
+    } catch (err) {
+      console.error('[ERROR] Failed to configure viewer:', err.message);
+      setError(err.message);
+      // Still mark as loaded so user can see the map
+      setMapLoaded(true);
+      console.log('[DEBUG] Error occurred - forced map loaded via error handler');
+    }
+  }, [configureImagery, loadGeoJSONData]);
+
+  // Transform GeoJSON coordinates if needed
+  const transformGeoJSONIfNeeded = (geojson) => {
+    let needsTransform = false;
+    
+    if (geojson.features && geojson.features.length > 0) {
+      const coords = geojson.features[0].geometry.coordinates;
+      const testCoord = Array.isArray(coords[0]) ? coords[0][0] : coords[0];
+      if (testCoord && testCoord > 1000) {
+        needsTransform = true;
+      }
+    }
+
+    if (!needsTransform) return geojson;
+
+    console.log('[DEBUG] Transforming UTM coordinates to WGS84');
+
+    const transformed = {
+      type: geojson.type,
+      features: geojson.features.map(feature => {
+        let transformedCoords;
+        
+        if (feature.geometry.type === 'Polygon') {
+          transformedCoords = [feature.geometry.coordinates[0].map(coord => {
+            const wgs84 = utmToWgs84(coord[0], coord[1]);
+            return [wgs84.longitude, wgs84.latitude];
+          })];
+        } else if (feature.geometry.type === 'MultiPolygon') {
+          transformedCoords = feature.geometry.coordinates.map(polygon => {
+            return polygon[0].map(coord => {
+              const wgs84 = utmToWgs84(coord[0], coord[1]);
+              return [wgs84.longitude, wgs84.latitude];
+            });
+          });
+        } else if (feature.geometry.type === 'LineString') {
+          transformedCoords = feature.geometry.coordinates.map(coord => {
+            const wgs84 = utmToWgs84(coord[0], coord[1]);
+            return [wgs84.longitude, wgs84.latitude];
+          });
+        } else {
+          transformedCoords = feature.geometry.coordinates;
+        }
+
+        return {
+          ...feature,
+          geometry: {
+            ...feature.geometry,
+            coordinates: transformedCoords
+          }
+        };
+      })
+    };
+
+    return transformed;
+  };
+
+  // Handle rainfall input change
   const handleRainfallChange = (index, value) => {
     const newRainfall = [...rainfall];
     const numValue = parseFloat(value);
     if (isNaN(numValue) || numValue < 0) {
       newRainfall[index] = 0;
     } else {
-      newRainfall[index] = Math.min(numValue, 500); // Cap at 500mm
+      newRainfall[index] = Math.min(numValue, 500);
     }
     setRainfall(newRainfall);
-    setRainfallError(null);
   };
-
-  // Validate rainfall input
-  const validateRainfall = useCallback(() => {
-    if (rainfall.length !== 7) {
-      setRainfallError('Rainfall array must have exactly 7 values');
-      return false;
-    }
-    for (let i = 0; i < rainfall.length; i++) {
-      if (typeof rainfall[i] !== 'number' || isNaN(rainfall[i])) {
-        setRainfallError(`Day ${i + 1} has an invalid value`);
-        return false;
-      }
-      if (rainfall[i] < 0 || rainfall[i] > 500) {
-        setRainfallError(`Day ${i + 1} must be between 0 and 500 mm`);
-        return false;
-      }
-    }
-    return true;
-  }, [rainfall]);
 
   // Handle prediction API call
   const handlePredict = async () => {
     setError(null);
-    
-    // Validate input first
-    if (!validateRainfall()) {
-      return;
-    }
-
     setIsLoading(true);
-    const startLevel = waterLevelRef.current;
-    
+
     try {
       const response = await axios.post('http://localhost:5000/predict', {
         rainfall: rainfall,
       }, {
-        timeout: 10000, // 10 second timeout
+        timeout: 10000,
       });
       
       const predictedLevel = response.data.predicted_level;
@@ -207,6 +334,7 @@ function App() {
       // Animate water level transition
       const duration = 1500;
       const startTime = Date.now();
+      const startLevel = waterLevelRef.current;
       
       const animate = () => {
         const elapsed = Date.now() - startTime;
@@ -233,7 +361,7 @@ function App() {
       
       setError(errorMessage);
       
-      // Fallback to simulated prediction for demo
+      // Fallback to simulated prediction
       const simulatedLevel = 112 + Math.random() * 10;
       setPredictionResult({
         predicted_level: simulatedLevel,
@@ -243,6 +371,7 @@ function App() {
       // Animate to simulated level
       const duration = 1500;
       const startTime = Date.now();
+      const startLevel = waterLevelRef.current;
       
       const animate = () => {
         const elapsed = Date.now() - startTime;
@@ -269,72 +398,270 @@ function App() {
     return 'SAFE';
   };
 
-  // Check if all map data is loaded
-  const isDataLoaded = !dataLoading.buildings && !dataLoading.river && !dataLoading.encroachments;
-
-  // Force camera to Varanasi and ensure Earth is visible
-  useEffect(() => {
-    if (viewerRef.current && viewerRef.current.camera) {
-      console.log('[DEBUG] Forcing camera to Varanasi...');
-      
-      const viewer = viewerRef.current;
-      
-      // Ensure globe is visible
-      if (viewer.scene && viewer.scene.globe) {
-        viewer.scene.globe.show = true;
-        viewer.scene.globe.enableLighting = false; // Disable lighting to prevent skyAtmosphere errors
-      }
-      
-      // Disable skybox if it exists
-      if (viewer.scene && viewer.scene.skyBox) {
-        viewer.scene.skyBox.show = false;
-      }
-      
-      // Fly to Varanasi
-      viewer.camera.flyTo({
-        destination: Cartesian3.fromDegrees(VARANASI_LONGITUDE, VARANASI_LATITUDE, VARANASI_HEIGHT),
-        orientation: {
-          heading: CesiumMath.toRadians(0),
-          pitch: CesiumMath.toRadians(-30),
-          roll: 0,
-        },
-        duration: 0,
-        complete: () => {
-          console.log('[DEBUG] Camera forced to Varanasi:', 
-            viewer.camera.positionCartographic.longitude * (180/Math.PI), 
-            viewer.camera.positionCartographic.latitude * (180/Math.PI));
-        }
-      });
-    }
-  }, [mapLoading]);
+  // Inline styles
+  const styles = {
+    container: {
+      position: 'relative',
+      width: '100vw',
+      height: '100vh',
+      overflow: 'hidden',
+      backgroundColor: '#000',
+    },
+    loadingOverlay: {
+      position: 'fixed',
+      top: 0,
+      left: 0,
+      right: 0,
+      bottom: 0,
+      backgroundColor: 'rgba(0, 0, 0, 0.8)',
+      display: 'flex',
+      flexDirection: 'column',
+      alignItems: 'center',
+      justifyContent: 'center',
+      zIndex: 9999,
+      pointerEvents: 'none',
+      transition: 'opacity 0.5s ease, visibility 0.5s ease',
+      visibility: 'visible',
+    },
+    loadingSpinner: {
+      width: '40px',
+      height: '40px',
+      border: '3px solid rgba(34, 211, 238, 0.3)',
+      borderTopColor: '#22d3ee',
+      borderRadius: '50%',
+      animation: 'spin 1s linear infinite',
+    },
+    loadingText: {
+      color: '#22d3ee',
+      fontSize: '16px',
+      fontWeight: '600',
+      marginTop: '16px',
+    },
+    loadingSubtext: {
+      color: 'rgba(255, 255, 255, 0.6)',
+      fontSize: '12px',
+      marginTop: '8px',
+    },
+    errorToast: {
+      position: 'fixed',
+      top: '20px',
+      right: '20px',
+      backgroundColor: 'rgba(220, 38, 38, 0.95)',
+      color: '#fff',
+      padding: '16px 20px',
+      borderRadius: '8px',
+      display: 'flex',
+      alignItems: 'center',
+      gap: '12px',
+      zIndex: 50,
+      maxWidth: '400px',
+      boxShadow: '0 10px 25px rgba(0, 0, 0, 0.3)',
+    },
+    sidebar: {
+      position: 'fixed',
+      left: 0,
+      top: 0,
+      height: '100%',
+      width: '320px',
+      backgroundColor: 'rgba(0, 0, 0, 0.75)',
+      backdropFilter: 'blur(10px)',
+      padding: '24px',
+      zIndex: 50,
+      overflowY: 'auto',
+      borderRight: '1px solid rgba(255, 255, 255, 0.1)',
+    },
+    title: {
+      color: '#22d3ee',
+      fontSize: '28px',
+      fontWeight: 'bold',
+      marginBottom: '4px',
+    },
+    subtitle: {
+      color: '#fff',
+      fontSize: '14px',
+      marginBottom: '16px',
+    },
+    locationInfo: {
+      color: 'rgba(255, 255, 255, 0.6)',
+      fontSize: '12px',
+      marginBottom: '24px',
+      paddingBottom: '16px',
+      borderBottom: '1px solid rgba(255, 255, 255, 0.1)',
+    },
+    sectionTitle: {
+      color: '#fff',
+      fontSize: '12px',
+      fontWeight: '600',
+      textTransform: 'uppercase',
+      letterSpacing: '0.5px',
+      marginBottom: '12px',
+      opacity: 0.9,
+    },
+    rainfallGrid: {
+      display: 'grid',
+      gridTemplateColumns: 'repeat(4, 1fr)',
+      gap: '8px',
+      marginBottom: '24px',
+    },
+    rainfallInput: {
+      display: 'flex',
+      flexDirection: 'column',
+      alignItems: 'center',
+    },
+    rainfallLabel: {
+      color: 'rgba(255, 255, 255, 0.7)',
+      fontSize: '10px',
+      marginBottom: '4px',
+      textAlign: 'center',
+    },
+    rainfallField: {
+      width: '100%',
+      backgroundColor: 'rgba(255, 255, 255, 0.1)',
+      border: '1px solid rgba(255, 255, 255, 0.2)',
+      borderRadius: '4px',
+      padding: '8px 4px',
+      color: '#fff',
+      fontSize: '12px',
+      textAlign: 'center',
+      outline: 'none',
+    },
+    rainfallHelp: {
+      color: 'rgba(255, 255, 255, 0.5)',
+      fontSize: '10px',
+      marginTop: '8px',
+    },
+    button: {
+      width: '100%',
+      background: 'linear-gradient(90deg, #06b6d4, #0891b2)',
+      color: '#fff',
+      fontWeight: 'bold',
+      padding: '14px 16px',
+      borderRadius: '8px',
+      border: 'none',
+      cursor: 'pointer',
+      fontSize: '14px',
+      textTransform: 'uppercase',
+      letterSpacing: '1px',
+      marginBottom: '24px',
+      transition: 'all 0.3s ease',
+    },
+    buttonDisabled: {
+      opacity: 0.6,
+      cursor: 'not-allowed',
+    },
+    sliderContainer: {
+      marginBottom: '24px',
+    },
+    sliderLabel: {
+      color: '#fff',
+      fontSize: '12px',
+      fontWeight: '600',
+      marginBottom: '12px',
+    },
+    slider: {
+      width: '100%',
+      height: '6px',
+      borderRadius: '3px',
+      appearance: 'none',
+      cursor: 'pointer',
+    },
+    sliderLabels: {
+      display: 'flex',
+      justifyContent: 'space-between',
+      color: 'rgba(255, 255, 255, 0.6)',
+      fontSize: '10px',
+      marginTop: '8px',
+    },
+    statusCard: {
+      backgroundColor: 'rgba(255, 255, 255, 0.05)',
+      borderRadius: '8px',
+      padding: '16px',
+      marginBottom: '24px',
+    },
+    statusBadge: {
+      textAlign: 'center',
+      padding: '12px 16px',
+      borderRadius: '8px',
+      fontWeight: 'bold',
+      fontSize: '14px',
+      textTransform: 'uppercase',
+      letterSpacing: '1px',
+      border: '2px solid',
+    },
+    legendItem: {
+      display: 'flex',
+      alignItems: 'center',
+      gap: '12px',
+      marginBottom: '10px',
+    },
+    legendColor: {
+      width: '24px',
+      height: '24px',
+      borderRadius: '4px',
+      border: '2px solid',
+    },
+    legendText: {
+      color: 'rgba(255, 255, 255, 0.8)',
+      fontSize: '12px',
+    },
+    configCard: {
+      backgroundColor: 'rgba(255, 255, 255, 0.05)',
+      borderRadius: '8px',
+      padding: '16px',
+      border: '1px solid rgba(255, 255, 255, 0.1)',
+    },
+    configItem: {
+      fontSize: '12px',
+      padding: '8px 12px',
+      borderRadius: '4px',
+      marginBottom: '8px',
+      backgroundColor: 'rgba(34, 197, 94, 0.15)',
+      color: '#4ade80',
+      border: '1px solid rgba(34, 197, 94, 0.3)',
+    },
+    configNote: {
+      color: 'rgba(255, 255, 255, 0.5)',
+      fontSize: '10px',
+    },
+  };
 
   return (
-    <div className="w-screen h-screen relative overflow-hidden">
-      {/* Loading Overlay */}
-      {(!isDataLoaded || mapLoading) && (
-        <div className="fixed inset-0 bg-black/95 flex flex-col items-center justify-center z-50">
-          <div className="w-16 h-16 border-4 border-cyan-400/30 border-t-cyan-400 rounded-full animate-spin mb-5"></div>
-          <p className="text-cyan-400 text-lg font-semibold">Loading 3D Map...</p>
-          {dataLoading.buildings && <span className="text-white/60 text-sm mt-3">Loading buildings...</span>}
-          {dataLoading.river && <span className="text-white/60 text-sm mt-1">Loading river data...</span>}
-          {dataLoading.encroachments && <span className="text-white/60 text-sm mt-1">Loading encroachments...</span>}
-          {mapLoading && <span className="text-white/60 text-sm mt-1">Initializing terrain...</span>}
+    <div style={styles.container}>
+      {/* Loading Overlay - disappears once map is ready */}
+      {!mapLoaded && (
+        <div style={styles.loadingOverlay}>
+          <div style={styles.loadingSpinner}></div>
+          <p style={styles.loadingText}>Loading 3D Map...</p>
+          <p style={styles.loadingSubtext}>Initializing viewer and loading data</p>
         </div>
       )}
 
       {/* Error Toast */}
       {error && (
-        <div className="fixed top-5 right-5 bg-red-600/95 text-white px-5 py-4 rounded-lg flex items-center gap-3 z-50 max-w-md shadow-lg animate-slide-in">
-          <span className="text-xl">⚠️</span>
-          <span className="text-sm">{error}</span>
-          <button onClick={() => setError(null)} className="ml-auto text-2xl opacity-80 hover:opacity-100 transition">×</button>
+        <div style={styles.errorToast}>
+          <span style={{ fontSize: '20px' }}>⚠️</span>
+          <span style={{ fontSize: '14px', flex: 1 }}>{error}</span>
+          <button 
+            onClick={() => setError(null)}
+            style={{ 
+              background: 'none', 
+              border: 'none', 
+              color: '#fff', 
+              fontSize: '24px', 
+              cursor: 'pointer',
+              marginLeft: '12px',
+              opacity: 0.8,
+            }}
+          >
+            ×
+          </button>
         </div>
       )}
 
-      {/* 3D Viewer - Only render terrain after it's loaded to prevent crashes */}
+      {/* 3D Viewer - Minimal test config */}
       <Viewer
         ref={viewerRef}
-        terrainProvider={terrainLoaded ? terrainProviderRef.current : undefined}
+        terrainProvider={undefined}
         baseLayerPicker={false}
         geocoder={false}
         homeButton={false}
@@ -344,116 +671,62 @@ function App() {
         timeline={false}
         fullscreenButton={false}
         vrButton={false}
-        infoBox={true}
-        selectionIndicator={true}
-        className="w-full h-full"
-        imageryProvider={imageryProvider}
-        skyBox={false} // Disable skybox to prevent stars
-        skyAtmosphere={false} // Disable atmosphere to prevent setDynamicLighting errors
-        onTerrainProviderReady={() => {
-          console.log('[DEBUG] Terrain provider ready event fired');
-          setTerrainLoaded(true);
+        infoBox={false}
+        selectionIndicator={false}
+        style={{ width: '100%', height: '100%' }}
+        skyBox={false}
+        skyAtmosphere={false}
+        onReady={(viewer) => {
+          console.log('[DEBUG] Viewer onReady callback triggered - viewer:', typeof viewer);
+          viewerRef.current = viewer;
+          setViewerReady(true);
+          handleReady(viewer);
         }}
-        onViewerInitialized={(viewer) => {
-          console.log('[DEBUG] Viewer initialized');
-          // Force disable any space rendering
-          if (viewer.scene && viewer.scene.skyBox) {
-            viewer.scene.skyBox.show = false;
-          }
-          viewer.scene.globe.show = true;
-          
-          // Safely disable skyAtmosphere dynamic lighting to prevent errors
-          // The setDynamicLighting method doesn't exist in all CesiumJS versions
-          try {
-            if (viewer.scene.skyAtmosphere) {
-              // Try to disable dynamic lighting if the property exists
-              if ('dynamicLightingEnabled' in viewer.scene.skyAtmosphere) {
-                viewer.scene.skyAtmosphere.dynamicLightingEnabled = false;
-              }
-              // Some versions use hueShift or other properties
-              if ('hueShift' in viewer.scene.skyAtmosphere) {
-                viewer.scene.skyAtmosphere.hueShift = 0;
-              }
-            }
-          } catch (e) {
-            console.log('[DEBUG] SkyAtmosphere configuration skipped:', e.message);
-          }
+        onClick={(position) => {
+          console.log('[DEBUG] Viewer clicked - Viewer exists!');
         }}
-        defaultViewFrom={{
-          destination: Cartesian3.fromDegrees(VARANASI_LONGITUDE, VARANASI_LATITUDE, VARANASI_HEIGHT),
-          orientation: {
-            heading: CesiumMath.toRadians(0),
-            pitch: CesiumMath.toRadians(-30),
-            roll: 0,
-          },
-        }}
-      >
-        {/* Render Layers if map is ready to avoid race conditions */}
-        {riverData && <RiverLayer data={riverData} waterLevelRef={waterLevelRef} />}
-        {buildingsData && <BuildingLayer data={buildingsData} waterLevelRef={waterLevelRef} />}
-        {encroachmentData && <EncroachmentLayer data={encroachmentData} />}
-
-      </Viewer>
+      />
 
       {/* Sidebar UI Overlay */}
-      <div className="fixed left-0 top-0 h-full w-80 bg-black/70 backdrop-blur-md p-6 z-50 overflow-y-auto border-r border-white/10">
-        <h1 className="text-cyan-400 text-3xl font-bold mb-1">TwinStream</h1>
-        <h2 className="text-white text-base font-medium mb-4">Flood Prediction System</h2>
-        <p className="text-white/60 text-xs mb-6 pb-4 border-b border-white/10">
+      <div style={styles.sidebar}>
+        <h1 style={styles.title}>TwinStream</h1>
+        <h2 style={styles.subtitle}>Flood Prediction System</h2>
+        <p style={styles.locationInfo}>
           Varanasi, India • {VARANASI_LONGITUDE}°E, {VARANASI_LATITUDE}°N
         </p>
 
         {/* Rainfall Input Section */}
-        <div className="mb-6">
-          <h3 className="text-white text-xs font-semibold uppercase tracking-wide mb-3 opacity-90">Last 7 Days Rainfall (mm)</h3>
-          
-          {/* Validation Error */}
-          {rainfallError && (
-            <div className="bg-red-500/20 border border-red-500/50 text-red-400 px-3 py-2.5 rounded-md text-xs mb-3 flex items-center gap-2">
-              <span>⚠️</span> {rainfallError}
+        <div style={styles.sectionTitle}>Last 7 Days Rainfall (mm)</div>
+        <div style={styles.rainfallGrid}>
+          {rainfall.map((value, index) => (
+            <div key={index} style={styles.rainfallInput}>
+              <label style={styles.rainfallLabel}>Day {index + 1}</label>
+              <input
+                type="number"
+                value={value}
+                onChange={(e) => handleRainfallChange(index, e.target.value)}
+                min="0"
+                max="500"
+                step="1"
+                style={styles.rainfallField}
+              />
             </div>
-          )}
-          
-          <div className="grid grid-cols-4 gap-2">
-            {rainfall.map((value, index) => (
-              <div key={index} className="flex flex-col gap-1">
-                <label className="text-white/70 text-[10px] text-center">Day {index + 1}</label>
-                <input
-                  type="number"
-                  value={value}
-                  onChange={(e) => handleRainfallChange(index, e.target.value)}
-                  min="0"
-                  max="500"
-                  step="1"
-                  className={`w-full bg-white/10 border ${rainfallError ? 'border-red-500 bg-red-500/10' : 'border-white/20'} rounded px-2 py-2 text-white text-center text-xs transition focus:outline-none focus:border-cyan-400 focus:bg-cyan-400/10`}
-                />
-              </div>
-            ))}
-          </div>
-          <p className="text-white/50 text-[10px] mt-2">Enter rainfall in millimeters (0-500mm per day)</p>
+          ))}
         </div>
+        <p style={styles.rainfallHelp}>Enter rainfall in millimeters (0-500mm per day)</p>
 
         {/* Predict Button */}
-        <div className="mb-6">
-          <button
-            className={`w-full bg-gradient-to-r from-cyan-500 to-cyan-600 hover:from-cyan-400 hover:to-cyan-500 text-white font-bold py-3.5 px-4 rounded-lg transition-all duration-300 uppercase tracking-wider text-sm ${isLoading ? 'opacity-60 cursor-not-allowed' : 'hover:shadow-lg hover:shadow-cyan-500/30 hover:-translate-y-0.5'}`}
-            onClick={handlePredict}
-            disabled={isLoading}
-          >
-            {isLoading ? (
-              <span className="flex items-center justify-center gap-2">
-                <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin"></span>
-                Predicting...
-              </span>
-            ) : (
-              'Predict'
-            )}
-          </button>
-        </div>
+        <button
+          style={{ ...styles.button, ...(isLoading ? styles.buttonDisabled : {}) }}
+          onClick={handlePredict}
+          disabled={isLoading}
+        >
+          {isLoading ? 'Predicting...' : 'Predict'}
+        </button>
 
         {/* Water Level Slider */}
-        <div className="mb-6">
-          <h3 className="text-white text-xs font-semibold uppercase tracking-wide mb-3 opacity-90">Water Level: {waterLevel.toFixed(1)}m</h3>
+        <div style={styles.sliderContainer}>
+          <div style={styles.sliderLabel}>Water Level: {waterLevel.toFixed(1)}m</div>
           <input
             type="range"
             min="110"
@@ -461,31 +734,37 @@ function App() {
             step="0.1"
             value={waterLevel}
             onChange={(e) => setWaterLevel(parseFloat(e.target.value))}
-            className="w-full h-1.5 rounded-lg appearance-none cursor-pointer"
             style={{
-              background: 'linear-gradient(90deg, #22c55e, #f97316, #ef4444)'
+              ...styles.slider,
+              background: `linear-gradient(90deg, #22c55e, #f97316, #ef4444)`,
             }}
           />
-          <div className="flex justify-between text-white/60 text-[10px] mt-2">
+          <div style={styles.sliderLabels}>
             <span>110m (Low)</span>
             <span>130m (Flood)</span>
           </div>
         </div>
 
         {/* Current Status */}
-        <div className="bg-white/5 rounded-lg p-4 mb-6">
-          <h3 className="text-white text-xs font-semibold uppercase tracking-wide mb-3 opacity-90">Current Status</h3>
-          <div className={`text-center py-3 px-4 rounded-lg font-bold text-lg uppercase tracking-wide transition-all duration-300 ${
-            getRiskStatus() === 'FLOODED' 
-              ? 'bg-red-500/20 text-red-500 border-2 border-red-500 animate-pulse' 
-              : getRiskStatus() === 'AT RISK'
-              ? 'bg-orange-500/20 text-orange-500 border-2 border-orange-500'
-              : 'bg-green-500/20 text-green-500 border-2 border-green-500'
-          }`}>
+        <div style={styles.statusCard}>
+          <div style={styles.sectionTitle}>Current Status</div>
+          <div style={{
+            ...styles.statusBadge,
+            backgroundColor: getRiskStatus() === 'FLOODED' ? 'rgba(239, 68, 68, 0.2)' :
+                             getRiskStatus() === 'AT RISK' ? 'rgba(249, 115, 22, 0.2)' :
+                             'rgba(34, 197, 94, 0.2)',
+            borderColor: getRiskStatus() === 'FLOODED' ? '#ef4444' :
+                        getRiskStatus() === 'AT RISK' ? '#f97316' :
+                        '#22c55e',
+            color: getRiskStatus() === 'FLOODED' ? '#ef4444' :
+                  getRiskStatus() === 'AT RISK' ? '#f97316' :
+                  '#22c55e',
+            animation: getRiskStatus() === 'FLOODED' ? 'pulse 2s infinite' : 'none',
+          }}>
             {getRiskStatus()}
           </div>
           {predictionResult && (
-            <div className="mt-3 pt-3 border-t border-white/10 text-white/80 text-xs">
+            <div style={{ marginTop: '12px', paddingTop: '12px', borderTop: '1px solid rgba(255, 255, 255, 0.1)', color: 'rgba(255, 255, 255, 0.8)', fontSize: '12px' }}>
               <p><strong>Predicted Level:</strong> {predictionResult.predicted_level?.toFixed(2)}m</p>
               {predictionResult.risk_status && (
                 <p><strong>Risk Status:</strong> {predictionResult.risk_status}</p>
@@ -498,42 +777,39 @@ function App() {
         </div>
 
         {/* Legend */}
-        <div className="mb-6">
-          <h3 className="text-white text-xs font-semibold uppercase tracking-wide mb-3 opacity-90">Risk Legend</h3>
-          <div className="bg-white/5 rounded-lg p-4">
-            <div className="flex items-center gap-3 mb-2.5">
-              <span className="w-6 h-6 rounded border-2 border-green-500 bg-green-500/30"></span>
-              <span className="text-white/80 text-xs">Safe (≤112m)</span>
+        <div style={{ marginBottom: '24px' }}>
+          <div style={styles.sectionTitle}>Risk Legend</div>
+          <div style={styles.configCard}>
+            <div style={styles.legendItem}>
+              <div style={{ ...styles.legendColor, backgroundColor: 'rgba(34, 197, 94, 0.3)', borderColor: '#22c55e' }}></div>
+              <span style={styles.legendText}>Safe (≤112m)</span>
             </div>
-            <div className="flex items-center gap-3 mb-2.5">
-              <span className="w-6 h-6 rounded border-2 border-orange-500 bg-orange-500/30"></span>
-              <span className="text-white/80 text-xs">At Risk (112-118m)</span>
+            <div style={styles.legendItem}>
+              <div style={{ ...styles.legendColor, backgroundColor: 'rgba(249, 115, 22, 0.3)', borderColor: '#f97316' }}></div>
+              <span style={styles.legendText}>At Risk (112-118m)</span>
             </div>
-            <div className="flex items-center gap-3 mb-2.5">
-              <span className="w-6 h-6 rounded border-2 border-red-500 bg-red-500/30"></span>
-              <span className="text-white/80 text-xs">Flooded (&gt;118m)</span>
+            <div style={styles.legendItem}>
+              <div style={{ ...styles.legendColor, backgroundColor: 'rgba(239, 68, 68, 0.3)', borderColor: '#ef4444' }}></div>
+              <span style={styles.legendText}>Flooded (118m)</span>
             </div>
-            <div className="flex items-center gap-3">
-              <span className="w-6 h-6 rounded border-2 border-red-500 border-dashed bg-red-500/20"></span>
-              <span className="text-white/80 text-xs">Encroachment Zone</span>
+            <div style={styles.legendItem}>
+              <div style={{ ...styles.legendColor, backgroundColor: 'rgba(239, 68, 68, 0.2)', borderColor: '#ef4444', borderStyle: 'dashed' }}></div>
+              <span style={styles.legendText}>Encroachment Zone</span>
             </div>
           </div>
         </div>
 
-        {/* Token Status */}
-        <div className="bg-white/5 rounded-lg p-4 border border-white/10">
-          <h3 className="text-white text-xs font-semibold uppercase tracking-wide mb-3 opacity-90">Configuration</h3>
-          <div className={`text-xs py-2 px-3 rounded-md mb-2 ${
-            CESIUM_ION_TOKEN 
-              ? 'bg-green-500/15 text-green-400 border border-green-500/30' 
-              : 'bg-orange-500/15 text-orange-400 border border-orange-500/30'
-          }`}>
-            {CESIUM_ION_TOKEN 
-              ? '✓ Cesium Ion Token Configured' 
-              : '⚠️ Add Cesium Ion Token for terrain'}
+        {/* Configuration Info */}
+        <div style={styles.configCard}>
+          <div style={styles.sectionTitle}>Configuration</div>
+          <div style={styles.configItem}>
+            ✓ Using {imageryType} Imagery
           </div>
-          <p className="text-white/50 text-[10px]">
-             Get your free token at: <a href="https://ion.cesium.com/" target="_blank" rel="noopener noreferrer" className="text-cyan-400 hover:underline">ion.cesium.com</a>
+          <div style={{ ...styles.configItem, backgroundColor: 'rgba(34, 197, 94, 0.15)', color: '#4ade80', borderColor: 'rgba(34, 197, 94, 0.3)' }}>
+            ✓ UTM to WGS84 Transform
+          </div>
+          <p style={styles.configNote}>
+            No Cesium Ion token required - using free imagery providers.
           </p>
         </div>
       </div>
