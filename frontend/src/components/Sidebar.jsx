@@ -461,6 +461,16 @@ export function Sidebar({
 
       {/* ---- 6. Building Impact Stats ---- */}
       <div style={styles.sectionTitle}>Building Impact</div>
+      
+      {/* Prominent Risk Counter */}
+      <div style={{ ...styles.statsCard, marginBottom: '12px', background: 'rgba(239, 68, 68, 0.1)', border: '1px solid rgba(239, 68, 68, 0.3)' }}>
+        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', padding: '8px' }}>
+           <span style={{ color: 'rgba(255,255,255,0.7)', fontSize: '12px', textTransform: 'uppercase', letterSpacing: '1px' }}>Total Buildings at Risk</span>
+           <span style={{ fontSize: '28px', fontWeight: 'bold', color: '#fca5a5', margin: '4px 0' }}>{atRiskTotal}</span>
+           <span style={{ fontSize: '11px', color: 'rgba(255,255,255,0.5)' }}>{atRiskPct}% of total</span>
+        </div>
+      </div>
+
       <div style={styles.statsCard}>
         {/* Safe */}
         <div style={styles.statRow}>
@@ -519,9 +529,10 @@ export function Sidebar({
       <div style={styles.sectionTitle}>Current Status</div>
       <div style={styles.statsCard}>
         <div
-          className={globalStatus === 'FLOODED' ? 'pulse' : ''}
+          className={`${globalStatus === 'FLOODED' ? 'pulse' : ''} smooth-color`}
           style={{
             ...styles.statusBadge,
+            transition: 'all 0.5s ease',
             color: globalColor,
             borderColor: globalColor,
             backgroundColor:
