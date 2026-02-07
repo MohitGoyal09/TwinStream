@@ -95,20 +95,26 @@ export const transformGeometry = (geometry) => {
 export const transformGeoJSON = (geojson) => {
   if (!geojson) return null;
 
-  // If already in WGS84 (no CRS or CRS is WGS84), return as is
+  // If already in WGS84 (no CRS or CRS is WGS84), return as is but remove CRS property
   const crs = geojson.crs;
-  if (!crs || (crs.properties && crs.properties.name && crs.properties.name.includes('4326'))) {
+  if (!crs) {
     return geojson;
   }
+  
+  if (crs.properties && crs.properties.name && crs.properties.name.includes('4326')) {
+    // Already WGS84, but remove CRS property to avoid Cesium parsing issues
+    const { crs: _, ...rest } = geojson;
+    return rest;
+  }
 
-  console.log('Transforming GeoJSON from EPSG:32644 to EPSG:4326...');
+  console.log('[coordTransform] Transforming GeoJSON from EPSG:32644 to EPSG:4326...');
+  console.log('[coordTransform] Original CRS:', crs?.properties?.name);
 
-  // Create a deep copy of the GeoJSON (without circular references)
+  // Transform each feature - DO NOT include crs property at all
   const transformed = {
     type: geojson.type,
     name: geojson.name,
-    // Remove CRS property or set to null since Cesium defaults to WGS84
-    crs: null,
+    // Explicitly NOT including crs property - Cesium defaults to WGS84
     features: []
   };
 
@@ -125,20 +131,23 @@ export const transformGeoJSON = (geojson) => {
     }).filter(Boolean); // Remove any null features
   }
 
-  // Handle featureCollections within features (if any)
-  if (geojson.features) {
-    transformed.features = geojson.features.map(feature => {
-      if (!feature) return null;
-
-      return {
-        type: feature.type,
-        properties: feature.properties ? { ...feature.properties } : {},
-        geometry: transformGeometry(feature.geometry)
-      };
-    }).filter(Boolean);
+  console.log(`[coordTransform] Transformed ${transformed.features.length} features from UTM to WGS84`);
+  
+  // Verify first feature coordinates are now in WGS84 range
+  if (transformed.features.length > 0) {
+    const firstGeom = transformed.features[0].geometry;
+    if (firstGeom && firstGeom.coordinates) {
+      let sampleCoord;
+      if (firstGeom.type === 'Polygon') {
+        sampleCoord = firstGeom.coordinates[0][0];
+      } else if (firstGeom.type === 'MultiPolygon') {
+        sampleCoord = firstGeom.coordinates[0][0][0];
+      }
+      if (sampleCoord) {
+        console.log(`[coordTransform] Sample transformed coordinate: [${sampleCoord[0].toFixed(6)}, ${sampleCoord[1].toFixed(6)}]`);
+      }
+    }
   }
-
-  console.log(`Transformed ${transformed.features.length} features from UTM to WGS84`);
 
   return transformed;
 };

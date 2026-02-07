@@ -7,8 +7,7 @@ import { BuildingLayer, RiverLayer, EncroachmentLayer } from './components/MapLa
 import { Sidebar } from './components/Sidebar';
 import './App.css';
 import './index.css';
-
-const Cesium = window.Cesium;
+import * as Cesium from 'cesium';
 
 function App() {
   const viewerRef = useRef(null);

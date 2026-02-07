@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useCallback } from 'react';
 import { useCesium } from 'resium';
-
-const Cesium = window.Cesium;
+import * as Cesium from 'cesium';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -160,6 +159,7 @@ export const BuildingLayer = React.memo(function BuildingLayer({ data, waterLeve
       }
 
       try {
+        console.log('[BuildingLayer] Loading GeoJSON data...', data?.features?.length, 'features');
         const dataSource = await Cesium.GeoJsonDataSource.load(data, {
           clampToGround: false,
         });
@@ -171,8 +171,10 @@ export const BuildingLayer = React.memo(function BuildingLayer({ data, waterLeve
 
         await viewer.dataSources.add(dataSource);
         dataSourceRef.current = dataSource;
+        console.log('[BuildingLayer] DataSource added to viewer');
 
         const entities = dataSource.entities.values;
+        console.log('[BuildingLayer] Processing', entities.length, 'entities');
         const metaList = [];
 
         for (let i = 0; i < entities.length; i++) {
@@ -187,8 +189,9 @@ export const BuildingLayer = React.memo(function BuildingLayer({ data, waterLeve
           metaList.push({ groundElevation, buildingHeight });
 
           // ---- Polygon geometry ----
-          entity.polygon.height = 0;
-          entity.polygon.extrudedHeight = buildingHeight;
+          // Fix: Position buildings at their calculated ground elevation (~115m) match water level
+          entity.polygon.height = groundElevation;
+          entity.polygon.extrudedHeight = groundElevation + buildingHeight;
           entity.polygon.outline = true;
           entity.polygon.outlineColor = Cesium.Color.BLACK;
           entity.polygon.outlineWidth = 1;
@@ -230,6 +233,7 @@ export const BuildingLayer = React.memo(function BuildingLayer({ data, waterLeve
         }
 
         buildingMetaRef.current = metaList;
+        console.log('[BuildingLayer] Styling complete for', metaList.length, 'buildings');
 
         // Compute initial stats.
         computeStats();
@@ -398,8 +402,9 @@ export const EncroachmentLayer = React.memo(function EncroachmentLayer({ data })
           const entity = entities[i];
           if (!entity.polygon) continue;
 
-          entity.polygon.height = 0;
-          entity.polygon.extrudedHeight = 3;
+          // Fix: Position encroachments at ground level (~115m)
+          entity.polygon.height = ELEVATION_BASE;
+          entity.polygon.extrudedHeight = ELEVATION_BASE + 3;
           entity.polygon.material = COLOR_ENCROACHMENT_FILL;
           entity.polygon.outline = true;
           entity.polygon.outlineColor = COLOR_ENCROACHMENT_OUTLINE;

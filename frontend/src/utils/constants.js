@@ -1,8 +1,8 @@
-// Varanasi coordinates
+// Varanasi coordinates (Updated to match building data location)
 export const VARANASI = {
-  LONGITUDE: 83.0103,
-  LATITUDE: 25.3176,
-  CAMERA_HEIGHT: 1500,
+  LONGITUDE: 82.9943,
+  LATITUDE: 25.3770,
+  CAMERA_HEIGHT: 2000, // Increased slightly to see more area
   CAMERA_PITCH: -45,
 };
 
