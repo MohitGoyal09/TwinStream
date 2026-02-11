@@ -1,71 +1,110 @@
-# TwinStream - Flood Prediction & Visualization System
+# TwinStream Frontend 🌊
 
-TwinStream is a React-based 3D visualization platform designed to simulate and predict flood risks in urban environments. It leverages **CesiumJS** to render a digital twin of the city (specifically configured for Varanasi, India) and provides real-time visual feedback on building flood impact based on water levels.
+![Status](https://img.shields.io/badge/status-active-success.svg)
+![License](https://img.shields.io/badge/license-MIT-blue.svg)
+![React](https://img.shields.io/badge/react-%2320232a.svg?style=flat&logo=react&logoColor=%2361DAFB)
+![Cesium](https://img.shields.io/badge/cesium-3D-orange)
 
-## 🚀 Key Features
+A high-fidelity **Digital Twin** interface for the TwinStream Flood Prediction System. This application renders a real-time 3D simulation of the Ganges river in Varanasi, visualizing flood scenarios and building risks based on AI model predictions.
 
-*   **3D City Visualization**: Renders thousands of buildings, river bodies, and encroachments in 3D using CesiumJS.
-*   **Dynamic Flood Simulation**: Interactive water level slider allows users to simulate rising water levels (110m - 130m).
-*   **Real-time Risk Assessment**: Buildings change color dynamically based on flood severity:
-    *   🟢 **Safe**: Above water level.
-    *   🟡 **At Risk**: Water at ground level.
-    *   🟠 **Flooded**: Water entering the ground floor (0-3m).
-    *   🔴 **Submerged**: Water above 3m or covering the building.
-*   **Automatic Coordinate Transformation**: Seamlessly handles GeoJSON data conversion from UTM Zone 44N (EPSG:32644) to WGS84 (EPSG:4326) for accurate mapping.
-*   **3D Extrusion**: Buildings are extruded to realistic heights based on their category (Residential vs Commercial).
-*   **Detailed Information**: Click on any building to see its height, ground elevation, and current risk status.
+---
 
-## 🛠️ Tech Stack
+## 🚀 Features
 
-*   **Frontend**: React 19, Vite
-*   **Map Engine**: CesiumJS (via `resium` and `vite-plugin-cesium`)
-*   **Styling**: TailwindCSS
-*   **Data Handling**: GeoJSON, proj4 (for coordinate projection)
+- **3D Geospatial Visualization**:
+  - Full-scale 3D rendering of Varanasi using **CesiumJS**.
+  - Dynamic river water volume that rises and recedes in real-time.
+  - Interactive camera controls (Zoom, Pan, Tilt).
 
-## 📦 Installation & Setup
+- **Real-Time Flood Simulation**:
+  - **Dynamic Water Level**: Slider-controlled simulation from **110m (River Bed)** to **130m (Max Flood)**.
+  - **Color-Coded Risk Analysis**:
+    - 🟢 **Safe**: Building above water.
+    - 🟡 **At Risk**: Water at foundation (0-3m).
+    - 🟠 **Flooded**: Water breaching ground floor (>3m).
+    - 🔴 **Submerged**: Structure completely underwater.
+  - **Live Counters**: Real-time stats on total buildings affected.
 
-1.  **Clone the repository**
-    ```bash
-    git clone <repository-url>
-    cd TwinStream/frontend
-    ```
+- **AI Integration**:
+  - Connects to the TwinStream Backend API to get **XGBoost** predictions.
+  - Sends user scenarios (Rainfall history + Current Water Level).
+  - Animates the predicted outcome smoothly over time.
 
-2.  **Install dependencies**
-    ```bash
-    pnpm install
-    # or
-    npm install
-    ```
+---
 
-3.  **Run the development server**
-    ```bash
-    pnpm dev
-    # or
-    npm run dev
-    ```
+## 🛠 Tech Stack
 
-4.  **Open in Browser**
-    Navigate to `http://localhost:5173` to view the application.
+- **Core**: [React 18](https://reactjs.org/) + [Vite](https://vitejs.dev/)
+- **3D Engine**: [CesiumJS](https://cesium.com/platform/cesiumjs/) / [Resium](https://resium.darwineducation.com/)
+- **State Management**: React Hooks (`usePrediction`, `useGeoJSONData`)
+- **Styling**: RAW CSS modules for high performance (no heavy UI framework overhead).
+- **HTTP Client**: Axios
+
+---
 
 ## 📂 Project Structure
 
-*   `src/App.jsx`: Main application logic, Cesium viewer setup, and UI orchestration.
-*   `src/components/MapLayers.jsx`: Handles the rendering of 3D layers (Buildings, River, Encroachments) and dynamic styling logic.
-*   `src/hooks/useGeoJSONData.js`: Custom hook for fetching and transforming GeoJSON data.
-*   `src/utils/coordTransform.js`: Utility to convert UTM coordinates to WGS84.
-*   `src/utils/constants.js`: Configuration for city coordinates, risk thresholds, and colors.
+```bash
+frontend/
+├── public/
+│   ├── geojson/           # Map Data (Buildings.json, River.json)
+│   └── cesium/            # Cesium Static Assets
+├── src/
+│   ├── components/
+│   │   ├── MapLayers.jsx  # 3D Logic (River & Building Rendering)
+│   │   └── Sidebar.jsx    # UI Controls (Slider, Stats, Inputs)
+│   ├── hooks/             # Custom Hooks (API, Data Loading)
+│   ├── utils/             # Constants & Helpers
+│   └── App.jsx            # Main Layout
+├── index.html
+└── package.json
+```
 
-## 🌍 Data Sources
+---
 
-The application visualizes data from:
-*   **Buildings**: `buildings_all.geojson`
-*   **River**: `river.geojson`
-*   **Encroachments**: `encroachments.geojson`
+## ⚡ Getting Started
 
-## 🤝 Contributing
+### Prerequisites
+- Node.js (v16+)
+- npm or yarn
 
-Contributions are welcome! Please fork the repository and submit a pull request with your improvements.
+### Installation
 
-## 📄 License
+1. **Clone the repository**
+   ```bash
+   git clone https://github.com/YourRepo/TwinStream.git
+   cd TwinStream/frontend
+   ```
 
-This project is licensed under the MIT License.
+2. **Install dependencies**
+   ```bash
+   npm install
+   ```
+
+3. **Start the Development Server**
+   ```bash
+   npm run dev
+   ```
+   The app will open at `http://localhost:5173`.
+
+---
+
+## 🔧 Configuration
+
+### Environment Variables
+You can configure the backend connection in `src/utils/constants.js`:
+
+```javascript
+export const API_URL = 'http://localhost:5000'; // Backend Address
+export const PREDICT_TIMEOUT = 5000;            // API Timeout (ms)
+```
+
+### GeoJSON Data
+Place your layout files in `public/geojson/`:
+- `Varanasi_Buildings.geojson`: Polygon features with `CATEGORY` property.
+- `Ganges_River.geojson`: Polygon features for the water body.
+
+---
+
+## 🤝 Connectivity
+This frontend requires the **TwinStream Backend** to be running on port 5000 for prediction features. If the backend is offline, the app will simulate predictions locally (fallback mode).
