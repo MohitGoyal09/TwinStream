@@ -2,8 +2,8 @@
 export const VARANASI = {
   LONGITUDE: 82.9943,
   LATITUDE: 25.3770,
-  CAMERA_HEIGHT: 2000, // Increased slightly to see more area
-  CAMERA_PITCH: -45,
+  CAMERA_HEIGHT: 6000, // Higher to see terrain properly
+  CAMERA_PITCH: -35,   // Less steep for better terrain view
 };
 
 // Water level thresholds (meters)

@@ -9,6 +9,11 @@ import './App.css';
 import './index.css';
 import * as Cesium from 'cesium';
 
+// Set Cesium Ion access token for terrain and imagery
+const CESIUM_TOKEN = import.meta.env.VITE_CESIUM_ION_TOKEN || '';
+console.log('[App] Cesium Ion token available:', CESIUM_TOKEN ? 'Yes (first 20 chars: ' + CESIUM_TOKEN.substring(0, 20) + '...)' : 'No - terrain will not load!');
+Cesium.Ion.defaultAccessToken = CESIUM_TOKEN;
+
 function App() {
   const viewerRef = useRef(null);
   const initRef = useRef(false);
@@ -20,7 +25,6 @@ function App() {
   const [buildingStats, setBuildingStats] = useState({
     safe: 0, atRisk: 0, flooded: 0, submerged: 0,
   });
-
   // Keep ref in sync with state
   useEffect(() => { waterLevelRef.current = waterLevel; }, [waterLevel]);
 
@@ -38,50 +42,76 @@ function App() {
     clearError: clearPredictionError,
   } = usePrediction(setWaterLevel, waterLevelRef);
 
-  // Timeout fallback — ensure loading overlay disappears after 5s
+  // Timeout fallback — ensure loading overlay disappears after 8s max (run once)
   useEffect(() => {
-    const t = setTimeout(() => setMapLoaded(true), 5000);
+    const t = setTimeout(() => {
+      setMapLoaded(prev => prev ? prev : true);
+    }, 8000);
     return () => clearTimeout(t);
   }, []);
 
   // Initialize viewer once ready
   useEffect(() => {
-    if (!viewerReady || initRef.current) return;
+    if (!viewerReady) return;
     const viewer = viewerRef.current;
     if (!viewer || viewer.isDestroyed?.()) return;
-
+    if (initRef.current) return;
     initRef.current = true;
 
-    // Scene settings
+    // Globe settings
     viewer.scene.globe.show = true;
-    viewer.scene.globe.enableLighting = false;
-    if (viewer.scene.skyBox) viewer.scene.skyBox.show = false;
-    if (viewer.scene.skyAtmosphere) viewer.scene.skyAtmosphere.show = false;
+    viewer.scene.globe.baseColor = Cesium.Color.fromCssColorString('#1a1a2e');
+    viewer.scene.globe.depthTestAgainstTerrain = true;
+    viewer.scene.globe.enableLighting = true;
+    viewer.scene.verticalExaggeration = 2.0; // Amplify terrain elevation for visibility
     viewer.clock.shouldAnimate = false;
     viewer.shadows = false;
 
-    // Replace default imagery with OpenStreetMap
-    viewer.imageryLayers.removeAll();
-    try {
-      const provider = new Cesium.OpenStreetMapImageryProvider({
-        url: 'https://tile.openstreetmap.org/',
-      });
-      viewer.imageryLayers.addImageryProvider(provider);
-    } catch (err) {
-      console.warn('[App] OSM imagery failed:', err.message);
+    // Apply 3D terrain from Cesium Ion (loads tiles asynchronously)
+    if (CESIUM_TOKEN) {
+      try {
+        const terrain = Cesium.Terrain.fromWorldTerrain({
+          requestWaterMask: true,
+          requestVertexNormals: true,
+        });
+        viewer.scene.setTerrain(terrain);
+        console.log('[App] Cesium World Terrain set — tiles will stream in');
+      } catch (err) {
+        console.error('[App] Failed to set terrain:', err);
+      }
+    } else {
+      console.warn('[App] No Cesium Ion token — terrain disabled');
     }
 
-    // Fly camera to Varanasi
+    // Use Bing Maps Aerial imagery from Cesium Ion (green terrain + satellite)
+    viewer.imageryLayers.removeAll();
+    try {
+      const aerialLayer = Cesium.ImageryLayer.fromWorldImagery({
+        style: Cesium.IonWorldImageryStyle.AERIAL_WITH_LABELS,
+      });
+      viewer.imageryLayers.add(aerialLayer);
+      console.log('[App] Bing Maps Aerial imagery loaded via Cesium Ion');
+    } catch (err) {
+      console.warn('[App] Ion imagery failed, falling back to OSM:', err.message);
+      try {
+        const osm = new Cesium.OpenStreetMapImageryProvider({
+          url: 'https://a.tile.openstreetmap.org/',
+        });
+        viewer.imageryLayers.addImageryProvider(osm);
+      } catch (_) { /* keep base color */ }
+    }
+
+    // Fly to Varanasi
     viewer.camera.flyTo({
       destination: Cesium.Cartesian3.fromDegrees(
-        VARANASI.LONGITUDE, VARANASI.LATITUDE, VARANASI.CAMERA_HEIGHT,
+        VARANASI.LONGITUDE, VARANASI.LATITUDE, 8000,
       ),
       orientation: {
         heading: Cesium.Math.toRadians(0),
-        pitch: Cesium.Math.toRadians(VARANASI.CAMERA_PITCH),
+        pitch: Cesium.Math.toRadians(-35),
         roll: 0,
       },
-      duration: 2,
+      duration: 3,
     });
 
     setMapLoaded(true);
@@ -111,7 +141,7 @@ function App() {
             Loading 3D Map...
           </p>
           <p style={{ color: 'rgba(255,255,255,0.6)', fontSize: '12px', marginTop: '8px' }}>
-            Initializing viewer and loading data
+            Initializing viewer and loading terrain data...
           </p>
         </div>
       )}
@@ -129,7 +159,6 @@ function App() {
       {/* CesiumJS 3D Viewer */}
       <Viewer
         ref={handleViewerRef}
-        terrainProvider={undefined}
         baseLayerPicker={false}
         geocoder={false}
         homeButton={false}
@@ -142,8 +171,6 @@ function App() {
         infoBox={true}
         selectionIndicator={false}
         style={{ width: '100%', height: '100%' }}
-        skyBox={false}
-        skyAtmosphere={false}
       >
         {buildingsData && (
           <BuildingLayer

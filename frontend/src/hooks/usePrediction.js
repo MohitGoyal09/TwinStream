@@ -48,7 +48,10 @@ export default function usePrediction(setWaterLevel, waterLevelRef) {
     try {
       const response = await axios.post(
         `${API_URL}/predict`,
-        { rainfall },
+        { 
+          rainfall,
+          current_level: waterLevelRef.current 
+        },
         { timeout: PREDICT_TIMEOUT }
       );
 
