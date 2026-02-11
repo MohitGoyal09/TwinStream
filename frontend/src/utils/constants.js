@@ -1,16 +1,16 @@
-// Varanasi coordinates (Updated to match building data location)
+// Varanasi coordinates (matches new building data near river basin)
 export const VARANASI = {
-  LONGITUDE: 82.9943,
-  LATITUDE: 25.3770,
-  CAMERA_HEIGHT: 6000, // Higher to see terrain properly
-  CAMERA_PITCH: -35,   // Less steep for better terrain view
+  LONGITUDE: 82.93,
+  LATITUDE: 25.18,
+  CAMERA_HEIGHT: 8000,
+  CAMERA_PITCH: -35,
 };
 
-// Water level thresholds (meters)
+// Water level thresholds (meters) — real DEM elevations ~75-85m
 export const WATER_LEVEL = {
-  MIN: 110,
-  MAX: 130,
-  DEFAULT: 115,
+  MIN: 70,
+  MAX: 100,
+  DEFAULT: 82,
   STEP: 0.1,
 };
 
@@ -18,26 +18,25 @@ export const WATER_LEVEL = {
 export const RISK = {
   AT_RISK_THRESHOLD: 0,   // water at ground level
   FLOODED_THRESHOLD: 3,    // water 3m above ground
-  // SUBMERGED: water above building height
 };
 
 // Global status thresholds (absolute water level)
 export const STATUS_THRESHOLDS = {
-  SAFE_MAX: 112,
-  AT_RISK_MAX: 118,
+  SAFE_MAX: 80,
+  AT_RISK_MAX: 88,
 };
 
-// Building heights by category (meters)
+// Building heights by category (meters) — fallback when b_height missing
 export const BUILDING_HEIGHTS = {
   COMMERCIAL: 20,
   RESIDENTIAL: 9,
   DEFAULT: 12,
 };
 
-// Base elevation range for simulated ground heights
+// Base elevation range (legacy fallback)
 export const ELEVATION = {
-  BASE: 115,
-  RANGE: 3, // variation in meters (115-118m)
+  BASE: 75,
+  RANGE: 5,
 };
 
 // Risk colors (CSS)
@@ -47,8 +46,7 @@ export const RISK_COLORS = {
   FLOODED: '#f97316',
   SUBMERGED: '#ef4444',
   RIVER: '#3b82f6',
-  ENCROACHMENT: '#facc15',
-  ENCROACHMENT_FILL: '#dc2626',
+  FLOOD_EXTENT: '#2563eb',
 };
 
 // Scenario presets: 7-day rainfall arrays (mm)
@@ -61,9 +59,9 @@ export const SCENARIOS = {
 
 // GeoJSON file paths
 export const GEOJSON_FILES = {
-  BUILDINGS: '/buildings_all.geojson',
+  BUILDINGS: '/buildings_final.geojson',
   RIVER: '/river.geojson',
-  ENCROACHMENTS: '/encroachments.geojson',
+  FLOOD_EXTENT: '/flood_90.geojson',
 };
 
 // API

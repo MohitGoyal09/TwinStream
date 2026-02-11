@@ -40,7 +40,7 @@ export function getGlobalStatusColor(waterLevel) {
 }
 
 /**
- * Determine building height from category string.
+ * Determine building height from category string (fallback when b_height unavailable).
  */
 export function getBuildingHeight(category) {
   if (!category) return BUILDING_HEIGHTS.DEFAULT;
@@ -51,8 +51,7 @@ export function getBuildingHeight(category) {
 }
 
 /**
- * Generate a deterministic ground elevation for a building based on its ID.
- * Simulates terrain variation without actual terrain data.
+ * Fallback ground elevation from entity ID (legacy).
  */
 export function getGroundElevation(entityId) {
   const hash = entityId
@@ -72,7 +71,7 @@ export function animateValue(start, end, duration, onChange) {
   const tick = () => {
     const elapsed = Date.now() - startTime;
     const progress = Math.min(elapsed / duration, 1);
-    const eased = 1 - Math.pow(1 - progress, 3); // ease-out cubic
+    const eased = 1 - Math.pow(1 - progress, 3);
     onChange(start + (end - start) * eased);
 
     if (progress < 1) {

@@ -3,7 +3,8 @@ import { Viewer } from 'resium';
 import { VARANASI, WATER_LEVEL, GEOJSON_FILES } from './utils/constants';
 import { useGeoJSONData } from './hooks/useGeoJSONData';
 import usePrediction from './hooks/usePrediction';
-import { BuildingLayer, RiverLayer, EncroachmentLayer } from './components/MapLayers';
+import { BuildingLayer, RiverLayer } from './components/MapLayers';
+import { FloodExtentLayer } from './components/FloodExtentLayer';
 import { Sidebar } from './components/Sidebar';
 import './App.css';
 import './index.css';
@@ -31,7 +32,7 @@ function App() {
   // Load GeoJSON data (auto-detects UTM and transforms to WGS84)
   const { data: buildingsData } = useGeoJSONData(GEOJSON_FILES.BUILDINGS, 'Buildings');
   const { data: riverData } = useGeoJSONData(GEOJSON_FILES.RIVER, 'River');
-  const { data: encroachmentData } = useGeoJSONData(GEOJSON_FILES.ENCROACHMENTS, 'Encroachments');
+  const { data: floodExtentData } = useGeoJSONData(GEOJSON_FILES.FLOOD_EXTENT, 'FloodExtent');
 
   // Prediction hook
   const {
@@ -101,10 +102,12 @@ function App() {
       } catch (_) { /* keep base color */ }
     }
 
-    // Fly to Varanasi
+    // Fly to Varanasi river basin (centered on new data)
     viewer.camera.flyTo({
       destination: Cesium.Cartesian3.fromDegrees(
-        VARANASI.LONGITUDE, VARANASI.LATITUDE, 8000,
+        82.93,    // Center longitude of new data
+        25.18,    // Center latitude of new data
+        12000,    // Increased height for better coverage (was 8000)
       ),
       orientation: {
         heading: Cesium.Math.toRadians(0),
@@ -182,8 +185,8 @@ function App() {
         {riverData && (
           <RiverLayer data={riverData} waterLevelRef={waterLevelRef} />
         )}
-        {encroachmentData && (
-          <EncroachmentLayer data={encroachmentData} />
+        {floodExtentData && (
+          <FloodExtentLayer data={floodExtentData} waterLevelRef={waterLevelRef} />
         )}
       </Viewer>
 
