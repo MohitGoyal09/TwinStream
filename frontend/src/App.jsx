@@ -55,6 +55,7 @@ function App() {
     // Scene settings
     viewer.scene.globe.show = true;
     viewer.scene.globe.enableLighting = false;
+    viewer.scene.globe.baseColor = Cesium.Color.fromCssColorString('#1a1a2e'); // Dark blue background
     if (viewer.scene.skyBox) viewer.scene.skyBox.show = false;
     if (viewer.scene.skyAtmosphere) viewer.scene.skyAtmosphere.show = false;
     viewer.clock.shouldAnimate = false;
@@ -63,12 +64,17 @@ function App() {
     // Replace default imagery with OpenStreetMap
     viewer.imageryLayers.removeAll();
     try {
+      // Try Cesium's built-in OSM provider first (more reliable)
       const provider = new Cesium.OpenStreetMapImageryProvider({
-        url: 'https://tile.openstreetmap.org/',
+        url: 'https://a.tile.openstreetmap.org/',
       });
-      viewer.imageryLayers.addImageryProvider(provider);
+      const layer = viewer.imageryLayers.addImageryProvider(provider);
+      layer.alpha = 1.0;
+      layer.brightness = 1.2;
+      console.log('[App] OpenStreetMap imagery loaded successfully');
     } catch (err) {
       console.warn('[App] OSM imagery failed:', err.message);
+      // Fallback: Use Cesium's default Bing Maps (if available) or just keep the base color
     }
 
     // Fly camera to Varanasi

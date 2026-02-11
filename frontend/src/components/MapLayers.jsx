@@ -12,6 +12,12 @@ const BUILDING_HEIGHT_RESIDENTIAL = 9;
 const BUILDING_HEIGHT_DEFAULT = 12;
 const STATS_INTERVAL_MS = 500;
 
+// River reference point (Ganges in Varanasi - center of the data)
+const RIVER_CENTER = {
+  longitude: 83.0103,
+  latitude: 25.3176
+};
+
 // Pre-computed Cesium colors (avoid re-creating on every callback tick)
 const COLOR_SAFE = Cesium.Color.fromCssColorString('#22c55e').withAlpha(0.8);
 const COLOR_AT_RISK = Cesium.Color.fromCssColorString('#eab308').withAlpha(0.8);
@@ -35,9 +41,49 @@ function hashEntityId(entityId) {
 }
 
 /**
- * Derive a ground elevation from an entity ID.
- * Produces values in the range [115, 118) meters.
+ * Calculate distance from a point to the river center in meters
+ * Using Haversine formula for WGS84 coordinates
  */
+function distanceToRiver(longitude, latitude) {
+  const R = 6371000; // Earth radius in meters
+  const dLat = (latitude - RIVER_CENTER.latitude) * Math.PI / 180;
+  const dLon = (longitude - RIVER_CENTER.longitude) * Math.PI / 180;
+  const a = Math.sin(dLat/2) * Math.sin(dLat/2) +
+            Math.cos(RIVER_CENTER.latitude * Math.PI / 180) * Math.cos(latitude * Math.PI / 180) *
+            Math.sin(dLon/2) * Math.sin(dLon/2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+  return R * c;
+}
+
+/**
+ * Derive ground elevation based on distance from river.
+ * Buildings closer to river are at lower elevation (flood risk)
+ * Buildings farther from river are at higher elevation (safe)
+ * 
+ * Distance zones:
+ * - 0-100m: 112m (flood zone - very low)
+ * - 100-300m: 115m (risk zone - medium) 
+ * - 300-600m: 117m (elevated - safer)
+ * - >600m: 119m (city center - safe)
+ */
+function groundElevationFromPosition(longitude, latitude) {
+  const distance = distanceToRiver(longitude, latitude);
+  
+  // Add small random variation (±0.5m) for realism
+  const variation = (Math.random() - 0.5);
+  
+  if (distance < 100) {
+    return 112 + variation; // Flood zone - very low
+  } else if (distance < 300) {
+    return 115 + variation; // Risk zone - medium
+  } else if (distance < 600) {
+    return 117 + variation; // Elevated - safer
+  } else {
+    return 119 + variation; // City center - safe
+  }
+}
+
+// Keep old function for backward compatibility
 function groundElevationFromId(entityId) {
   const hash = hashEntityId(entityId);
   return ELEVATION_BASE + (Math.abs(hash) % 30) / 10;
@@ -114,6 +160,12 @@ export const BuildingLayer = React.memo(function BuildingLayer({ data, waterLeve
   const buildingMetaRef = useRef([]); // { groundElevation, buildingHeight }
 
   // Stable callback that reads buildingMetaRef and waterLevelRef to compute stats.
+  // Use ref to avoid stale closure issues with onStatsUpdate
+  const onStatsUpdateRef = useRef(onStatsUpdate);
+  useEffect(() => {
+    onStatsUpdateRef.current = onStatsUpdate;
+  }, [onStatsUpdate]);
+
   const computeStats = useCallback(() => {
     const meta = buildingMetaRef.current;
     if (!meta || meta.length === 0) return;
@@ -137,10 +189,10 @@ export const BuildingLayer = React.memo(function BuildingLayer({ data, waterLeve
       }
     }
 
-    if (typeof onStatsUpdate === 'function') {
-      onStatsUpdate({ safe, atRisk, flooded, submerged });
+    if (typeof onStatsUpdateRef.current === 'function') {
+      onStatsUpdateRef.current({ safe, atRisk, flooded, submerged });
     }
-  }, [waterLevelRef, onStatsUpdate]);
+  }, [waterLevelRef]);
 
   useEffect(() => {
     if (!viewer || !data || viewer.isDestroyed()) return;
@@ -184,7 +236,40 @@ export const BuildingLayer = React.memo(function BuildingLayer({ data, waterLeve
           // Read category property
           const category = entity.properties?.CATEGORY?.getValue?.() || null;
           const buildingHeight = buildingHeightFromCategory(category);
-          const groundElevation = groundElevationFromId(entity.id);
+          
+          // Get building position for elevation calculation
+          // Calculate centroid from polygon hierarchy
+          let longitude = RIVER_CENTER.longitude;
+          let latitude = RIVER_CENTER.latitude;
+          
+          try {
+            if (entity.polygon && entity.polygon.hierarchy) {
+              const hierarchy = entity.polygon.hierarchy.getValue?.() || entity.polygon.hierarchy;
+              if (hierarchy && hierarchy.positions && hierarchy.positions.length > 0) {
+                // Calculate centroid
+                let sumX = 0, sumY = 0, sumZ = 0;
+                const positions = hierarchy.positions;
+                
+                for (let j = 0; j < positions.length; j++) {
+                  const cartographic = Cesium.Cartographic.fromCartesian(positions[j]);
+                  const x = Cesium.Math.toDegrees(cartographic.longitude);
+                  const y = Cesium.Math.toDegrees(cartographic.latitude);
+                  sumX += x;
+                  sumY += y;
+                  sumZ += cartographic.height || 0;
+                }
+                
+                longitude = sumX / positions.length;
+                latitude = sumY / positions.length;
+              }
+            }
+          } catch (e) {
+            // Fallback to center if calculation fails
+            console.warn('[BuildingLayer] Could not calculate centroid for entity:', entity.id);
+          }
+          
+          // Calculate elevation based on distance from river
+          const groundElevation = groundElevationFromPosition(longitude, latitude);
 
           metaList.push({ groundElevation, buildingHeight });
 
@@ -272,7 +357,7 @@ export const BuildingLayer = React.memo(function BuildingLayer({ data, waterLeve
 
       buildingMetaRef.current = [];
     };
-  }, [viewer, data, waterLevelRef, computeStats]);
+  }, [viewer, data, waterLevelRef]);
 
   return null;
 });

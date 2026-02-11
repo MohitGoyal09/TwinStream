@@ -622,9 +622,31 @@ export function Sidebar({
         </div>
       </div>
 
-      {/* ---- 9. Config Info ---- */}
+      {/* ---- 9. Elevation Zones Info ---- */}
+      <div style={styles.sectionTitle}>Elevation Zones</div>
+      <div style={{ ...styles.statsCard, fontSize: '11px' }}>
+        <div style={{ ...styles.legendItem, marginBottom: '6px' }}>
+          <div style={{ ...styles.legendSwatch, backgroundColor: '#60a5fa', width: '16px', height: '16px' }} />
+          <span style={styles.legendText}><strong>0-100m from river:</strong> 112m (Flood Zone)</span>
+        </div>
+        <div style={{ ...styles.legendItem, marginBottom: '6px' }}>
+          <div style={{ ...styles.legendSwatch, backgroundColor: '#fbbf24', width: '16px', height: '16px' }} />
+          <span style={styles.legendText}><strong>100-300m from river:</strong> 115m (Risk Zone)</span>
+        </div>
+        <div style={{ ...styles.legendItem, marginBottom: '6px' }}>
+          <div style={{ ...styles.legendSwatch, backgroundColor: '#a3e635', width: '16px', height: '16px' }} />
+          <span style={styles.legendText}><strong>300-600m from river:</strong> 117m (Elevated)</span>
+        </div>
+        <div style={{ ...styles.legendItem, marginBottom: 0 }}>
+          <div style={{ ...styles.legendSwatch, backgroundColor: '#4ade80', width: '16px', height: '16px' }} />
+          <span style={styles.legendText}><strong>&gt;600m from river:</strong> 119m (City Center)</span>
+        </div>
+      </div>
+
+      {/* ---- 10. Config Info ---- */}
       <div style={styles.configCard}>
         <div style={styles.configItem}>Using OpenStreetMap Imagery</div>
+        <div style={styles.configItem}>Realistic elevation based on river proximity</div>
         <div style={styles.configItem}>UTM to WGS84 Transform</div>
         <p style={styles.configNote}>No Cesium Ion token required</p>
       </div>
