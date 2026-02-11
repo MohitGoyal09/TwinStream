@@ -78,7 +78,7 @@ export default function usePrediction(setWaterLevel, waterLevelRef) {
       // Simulated fallback prediction
       const avgRainfall = rainfall.reduce((sum, v) => sum + v, 0) / rainfall.length;
       const randomOffset = (Math.random() - 0.5) * 1.0; // ±0.5
-      const rawLevel = 112 + (avgRainfall / 50) * 2 + randomOffset;
+      const rawLevel = 75 + (avgRainfall / 50) * 4 + randomOffset;
       const simulatedLevel = Math.min(
         WATER_LEVEL.MAX,
         Math.max(WATER_LEVEL.MIN, rawLevel)
@@ -87,9 +87,9 @@ export default function usePrediction(setWaterLevel, waterLevelRef) {
       const simulatedResult = {
         predicted_level: parseFloat(simulatedLevel.toFixed(2)),
         risk_status:
-          simulatedLevel <= 112
+          simulatedLevel <= 78
             ? 'Safe'
-            : simulatedLevel <= 118
+            : simulatedLevel <= 85
               ? 'At Risk'
               : 'Danger',
         confidence: 0,

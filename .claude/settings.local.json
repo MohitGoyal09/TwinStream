@@ -3,7 +3,9 @@
     "allow": [
       "Bash(npx vite build:*)",
       "Bash(pnpm dev)",
-      "Bash(pnpm --dir \"D:\\\\code\\\\TwinStream\\\\frontend\" dev)"
+      "Bash(pnpm --dir \"D:\\\\code\\\\TwinStream\\\\frontend\" dev)",
+      "Bash(ls:*)",
+      "Bash(powershell:*)"
     ]
   }
 }
