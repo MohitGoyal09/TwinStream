@@ -13,6 +13,7 @@ Now let’s define exactly what your frontend needs.
 
 ---
 
+
 # ✅ 1. Required Files for Frontend
 
 ### Mandatory
