@@ -2,7 +2,7 @@ import { useState, useCallback, useRef } from 'react';
 import axios from 'axios';
 import { API_URL, PREDICT_TIMEOUT, WATER_LEVEL, HYDROLOGY } from '../utils/constants';
 
-export default function usePrediction(setWaterLevel, waterLevelRef) {
+export default function usePrediction(setWaterLevel, waterLevelRef, manningFactor = 1.0) {
   const [result, setResult] = useState(null);
   const [error, setError] = useState(null);
   const [isLoading, setIsLoading] = useState(false);
@@ -55,16 +55,26 @@ export default function usePrediction(setWaterLevel, waterLevelRef) {
         { timeout: PREDICT_TIMEOUT }
       );
 
+      // Apply Manning's roughness adjustment to predicted level
+      // depth ∝ n^(3/5): scale the depth above river bed
       const data = response.data;
+      let adjustedLevel = data.predicted_level;
+      if (manningFactor !== 1.0) {
+        const depthAboveBed = data.predicted_level - HYDROLOGY.RIVER_BED;
+        const adjustedDepth = depthAboveBed * manningFactor;
+        adjustedLevel = Math.min(WATER_LEVEL.MAX, HYDROLOGY.RIVER_BED + adjustedDepth);
+        console.log(`[Manning] Depth ${depthAboveBed.toFixed(2)}m × ${manningFactor.toFixed(2)} = ${adjustedDepth.toFixed(2)}m → Level: ${adjustedLevel.toFixed(2)}m`);
+      }
+
       setResult({
-        predicted_level: data.predicted_level,
+        predicted_level: adjustedLevel,
         risk_status: data.risk_status,
         confidence: data.confidence,
         raw_water_level: data.raw_water_level,
         model_status: data.model_status,
       });
 
-      animateToLevel(data.predicted_level);
+      animateToLevel(adjustedLevel);
     } catch (err) {
       // Build error message
       let message;
@@ -81,13 +91,13 @@ export default function usePrediction(setWaterLevel, waterLevelRef) {
       // New model: water level = riverbed (58) + rain-based offset
       const avgRainfall = rainfall.reduce((sum, v) => sum + v, 0) / rainfall.length;
       const randomOffset = (Math.random() - 0.5) * 0.2;
-      
+
       // Calibrated Simulation based on factual ranges:
       // Dry: ~56-59m (Base ~0.5m above bed)
       // Normal: ~58-66m
       // Heavy: ~66-70.2m
       // Extreme: ~71.3-73.9m
-      
+
       // Heuristic: Level = Base + Factor * sqrt(avgRainfall)
       // Base = 0.5m (relative to bed)
       // Factor = 1.2
@@ -95,7 +105,7 @@ export default function usePrediction(setWaterLevel, waterLevelRef) {
       // Avg=8 (Normal) -> 0.5 + 1.2*2.8 = 3.9m (61.9m abs)
       // Avg=50 (Heavy) -> 0.5 + 1.2*7.1 = 9.0m (67.0m abs)
       // Avg=150 (Extreme) -> 0.5 + 1.2*12.2 = 15.1m (73.1m abs)
-      
+
       const rawLevel = 0.5 + 1.2 * Math.sqrt(avgRainfall) + randomOffset;
       const absoluteLevel = HYDROLOGY.RIVER_BED + rawLevel;
       const simulatedLevel = Math.min(
@@ -103,14 +113,21 @@ export default function usePrediction(setWaterLevel, waterLevelRef) {
         Math.max(WATER_LEVEL.MIN, absoluteLevel)
       );
 
+      // Apply Manning's factor to simulated level too
+      let finalSimLevel = simulatedLevel;
+      if (manningFactor !== 1.0) {
+        const depthAboveBed = simulatedLevel - HYDROLOGY.RIVER_BED;
+        finalSimLevel = Math.min(WATER_LEVEL.MAX, HYDROLOGY.RIVER_BED + depthAboveBed * manningFactor);
+      }
+
       const simulatedResult = {
-        predicted_level: parseFloat(simulatedLevel.toFixed(2)),
+        predicted_level: parseFloat(finalSimLevel.toFixed(2)),
         risk_status:
-          simulatedLevel > 74
+          finalSimLevel > 74
             ? 'FLOODED'
-            : simulatedLevel > HYDROLOGY.DANGER_LEVEL
+            : finalSimLevel > HYDROLOGY.DANGER_LEVEL
               ? 'AT RISK'
-              : simulatedLevel > 66
+              : finalSimLevel > 66
                 ? 'ELEVATED'
                 : 'SAFE',
         confidence: 0,
@@ -122,7 +139,7 @@ export default function usePrediction(setWaterLevel, waterLevelRef) {
     } finally {
       setIsLoading(false);
     }
-  }, [setWaterLevel, waterLevelRef]);
+  }, [setWaterLevel, waterLevelRef, manningFactor]);
 
   return { predict, result, error, isLoading, clearError };
 }

@@ -6,18 +6,17 @@ import * as Cesium from 'cesium';
 // Performance-Optimized Constants
 // ═══════════════════════════════════════════════════════════════════════
 const BUILDING_HEIGHT_DEFAULT = 12;
-const UPDATE_INTERVAL_MS = 150;  // Poll waterLevelRef every 150ms (~7fps) instead of 60fps RAF
 const STATS_THROTTLE_MS = 500;   // Update sidebar stats every 500ms max
 
 // ─── 6-Band Color Spectrum ──────────────────────────────────────────
 // Pre-allocated Cesium Color objects — stable references for === checks
 const BAND_COLORS = [
-  Cesium.Color.fromCssColorString('#15803d').withAlpha(0.85), // 0: SAFE_HIGH  (>5m above water)
-  Cesium.Color.fromCssColorString('#22c55e').withAlpha(0.85), // 1: SAFE_MID   (2-5m above)
-  Cesium.Color.fromCssColorString('#84cc16').withAlpha(0.85), // 2: SAFE_LOW   (<2m above)
-  Cesium.Color.fromCssColorString('#eab308').withAlpha(0.85), // 3: AT_RISK    (0-3m flooded)
-  Cesium.Color.fromCssColorString('#f97316').withAlpha(0.85), // 4: FLOODED    (3m – building height)
-  Cesium.Color.fromCssColorString('#ef4444').withAlpha(0.85), // 5: SUBMERGED  (above building)
+  Cesium.Color.fromCssColorString('#15803d').withAlpha(1.0), // 0: SAFE_HIGH  (>5m above water)
+  Cesium.Color.fromCssColorString('#22c55e').withAlpha(1.0), // 1: SAFE_MID   (2-5m above)
+  Cesium.Color.fromCssColorString('#84cc16').withAlpha(1.0), // 2: SAFE_LOW   (<2m above)
+  Cesium.Color.fromCssColorString('#eab308').withAlpha(1.0), // 3: AT_RISK    (0-3m flooded)
+  Cesium.Color.fromCssColorString('#f97316').withAlpha(1.0), // 4: FLOODED    (3m – building height)
+  Cesium.Color.fromCssColorString('#ef4444').withAlpha(1.0), // 5: SUBMERGED  (above building)
 ];
 
 // Band → stats bucket mapping  (0,1,2 → safe; 3 → atRisk; 4 → flooded; 5 → submerged)
@@ -85,7 +84,7 @@ export const BuildingLayer = React.memo(function BuildingLayer({
   data, 
   waterLevelRef, 
   onStatsUpdate, 
-  usePoints = false 
+  usePoints = true 
 }) {
   const { viewer } = useCesium();
   const dataSourceRef = useRef(null);
@@ -141,8 +140,8 @@ export const BuildingLayer = React.memo(function BuildingLayer({
       lastStatsTime.current = now;
     }
 
-    // Only request render if something actually changed visually
-    if (changed > 0 && viewer && !viewer.isDestroyed()) {
+    // Always request render when water level changed (even if no bands crossed)
+    if (viewer && !viewer.isDestroyed()) {
       viewer.scene.requestRender();
     }
   }, [viewer]);
@@ -199,16 +198,18 @@ export const BuildingLayer = React.memo(function BuildingLayer({
           entity.polygon.material = BAND_COLORS[band];
           entity.polygon.show = !usePoints; // Initial state
 
-          // Create Point Graphic (optimization)
+          // Create Point Graphic for centroid rendering
           const center = getCentroid(entity);
           if (center) {
             entity.position = center;
             entity.point = new Cesium.PointGraphics({
               color: BAND_COLORS[band],
-              pixelSize: 6,
-              scaleByDistance: new Cesium.NearFarScalar(1.5e2, 1.0, 8.0e6, 0.0),
-              show: usePoints, // Initial state
-              disableDepthTestDistance: Number.POSITIVE_INFINITY, // Always render on top
+              pixelSize: 10,  // Big enough to see clearly
+              outlineColor: Cesium.Color.BLACK.withAlpha(0.6),
+              outlineWidth: 1,
+              show: usePoints,
+              heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+              disableDepthTestDistance: Number.POSITIVE_INFINITY,
             });
           }
         }
@@ -231,7 +232,7 @@ export const BuildingLayer = React.memo(function BuildingLayer({
 
     return () => {
       cancelled = true;
-      if (rafRef.current) { cancelAnimationFrame(rafRef.current); rafRef.current = null; }
+      // NOTE: Do NOT cancel rafRef here — it's managed by the RAF effect (below)
       if (dataSourceRef.current && viewer && !viewer.isDestroyed()) {
         try { viewer.dataSources.remove(dataSourceRef.current, true); } catch (_) {}
       }

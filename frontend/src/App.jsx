@@ -32,7 +32,7 @@ function App() {
     runoffCoeff: 0.8,   // Urban default
     manningN: 0.035,    // Channel default
     areaPct: 100,       // 100% area
-    usePointRendering: false // Toggle for building points vs polygons
+    usePointRendering: true // ON by default — points are much faster
   });
 
   // Wrap setter to sync ref IMMEDIATELY (before React batches)
@@ -46,14 +46,16 @@ function App() {
   const { data: riverData } = useGeoJSONData(GEOJSON_FILES.RIVER, 'River');
   const { data: floodExtentData } = useGeoJSONData(GEOJSON_FILES.FLOOD_EXTENT, 'FloodExtent');
 
-  // Prediction hook
+  // Prediction hook — Manning's n adjusts predicted depth
+  const MANNING_DEFAULT = 0.035;
+  const manningFactor = Math.pow(hydrologyParams.manningN / MANNING_DEFAULT, 0.6);
   const {
     predict,
     result: predictionResult,
     error: predictionError,
     isLoading,
     clearError: clearPredictionError,
-  } = usePrediction(setWaterLevel, waterLevelRef);
+  } = usePrediction(setWaterLevel, waterLevelRef, manningFactor);
 
   // Timeout fallback — ensure loading overlay disappears after 8s max (run once)
   useEffect(() => {
@@ -214,16 +216,18 @@ function App() {
         waterLevel={waterLevel}
         setWaterLevel={setWaterLevel}
         onPredict={(rainfall) => {
-          // Physics-based adjustment: Q = CIA (Rational Method simplified)
-          // Adjust rainfall input based on Runoff Coeff and Area
+          // Physics: Q = C·I·A (Rational Method) — scale rainfall
           const URBAN_C_DEFAULT = 0.8;
           const runoffFactor = hydrologyParams.runoffCoeff / URBAN_C_DEFAULT;
           const areaFactor = hydrologyParams.areaPct / 100;
           const totalFactor = runoffFactor * areaFactor;
-
           const adjustedRainfall = rainfall.map(r => r * totalFactor);
-          console.log(`[Hydrology] Adjusted rainfall by factor ${totalFactor.toFixed(2)} (C=${hydrologyParams.runoffCoeff}, Area=${hydrologyParams.areaPct}%)`);
-          
+
+          console.log(
+            `[Hydrology] Rainfall×${totalFactor.toFixed(2)} (C=${hydrologyParams.runoffCoeff}, A=${hydrologyParams.areaPct}%)`,
+            `| Manning n=${hydrologyParams.manningN} → depth×${manningFactor.toFixed(2)}`
+          );
+
           predict(adjustedRainfall);
         }}
         predictionResult={predictionResult}

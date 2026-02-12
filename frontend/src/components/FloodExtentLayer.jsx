@@ -3,7 +3,6 @@ import { useCesium } from 'resium';
 import * as Cesium from 'cesium';
 
 const FLOOD_EXTENT_MIN_LEVEL = 76;
-const UPDATE_INTERVAL_MS = 200;
 
 // Pre-allocate flood colors at different alpha levels to avoid GC pressure
 // Alpha range: 0.45 → 0.60 in steps of ~0.03 per meter of depth
@@ -54,39 +53,44 @@ export const FloodExtentLayer = React.memo(function FloodExtentLayer({ data, wat
 
     load();
 
-    // Polling interval
-    const intervalId = setInterval(() => {
-      if (!dataSourceRef.current || viewer.isDestroyed()) return;
-
-      const lvl = waterLevelRef.current;
-      if (lvl === lastLevelRef.current) return;
-
-      const entities = dataSourceRef.current.entities.values;
-      const isVisible = lvl >= FLOOD_EXTENT_MIN_LEVEL;
-
-      for (let i = 0; i < entities.length; i++) {
-        const entity = entities[i];
-        if (!entity.polygon) continue;
-
-        if (isVisible) {
-          const depth = lvl - FLOOD_EXTENT_MIN_LEVEL;
-          // Use pre-allocated color (clamp index to array bounds)
-          const colorIdx = Math.min(Math.max(Math.floor(depth), 0), FLOOD_COLORS.length - 1);
-          entity.polygon.extrudedHeight = lvl;
-          entity.polygon.material = FLOOD_COLORS[colorIdx];
-        } else {
-          entity.polygon.extrudedHeight = FLOOD_EXTENT_MIN_LEVEL;
-          entity.polygon.material = Cesium.Color.TRANSPARENT;
-        }
+    // RAF polling for instant slider response
+    let rafId;
+    const tick = () => {
+      if (!dataSourceRef.current || viewer.isDestroyed()) {
+        rafId = requestAnimationFrame(tick);
+        return;
       }
 
-      lastLevelRef.current = lvl;
-      viewer.scene.requestRender();
-    }, UPDATE_INTERVAL_MS);
+      const lvl = waterLevelRef.current;
+      if (lvl !== lastLevelRef.current) {
+        const entities = dataSourceRef.current.entities.values;
+        const isVisible = lvl >= FLOOD_EXTENT_MIN_LEVEL;
+
+        for (let i = 0; i < entities.length; i++) {
+          const entity = entities[i];
+          if (!entity.polygon) continue;
+
+          if (isVisible) {
+            const depth = lvl - FLOOD_EXTENT_MIN_LEVEL;
+            const colorIdx = Math.min(Math.max(Math.floor(depth), 0), FLOOD_COLORS.length - 1);
+            entity.polygon.extrudedHeight = lvl;
+            entity.polygon.material = FLOOD_COLORS[colorIdx];
+          } else {
+            entity.polygon.extrudedHeight = FLOOD_EXTENT_MIN_LEVEL;
+            entity.polygon.material = Cesium.Color.TRANSPARENT;
+          }
+        }
+
+        lastLevelRef.current = lvl;
+        viewer.scene.requestRender();
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
 
     return () => {
       cancelled = true;
-      clearInterval(intervalId);
+      cancelAnimationFrame(rafId);
       if (dataSourceRef.current && viewer && !viewer.isDestroyed()) {
         try { viewer.dataSources.remove(dataSourceRef.current, true); } catch (_) {}
       }
