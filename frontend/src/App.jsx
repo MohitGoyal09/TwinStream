@@ -20,14 +20,26 @@ function App() {
   const initRef = useRef(false);
   const waterLevelRef = useRef(WATER_LEVEL.DEFAULT);
 
-  const [waterLevel, setWaterLevel] = useState(WATER_LEVEL.DEFAULT);
+  const [waterLevel, _setWaterLevel] = useState(WATER_LEVEL.DEFAULT);
   const [viewerReady, setViewerReady] = useState(false);
   const [mapLoaded, setMapLoaded] = useState(false);
   const [buildingStats, setBuildingStats] = useState({
     safe: 0, atRisk: 0, flooded: 0, submerged: 0,
   });
-  // Keep ref in sync with state
-  useEffect(() => { waterLevelRef.current = waterLevel; }, [waterLevel]);
+
+  // Hydrology Parameters (New)
+  const [hydrologyParams, setHydrologyParams] = useState({
+    runoffCoeff: 0.8,   // Urban default
+    manningN: 0.035,    // Channel default
+    areaPct: 100,       // 100% area
+    usePointRendering: false // Toggle for building points vs polygons
+  });
+
+  // Wrap setter to sync ref IMMEDIATELY (before React batches)
+  const setWaterLevel = useCallback((val) => {
+    waterLevelRef.current = val;  // sync INSTANTLY — RAF picks this up within 16ms
+    _setWaterLevel(val);
+  }, []);
 
   // Load GeoJSON data (auto-detects UTM and transforms to WGS84)
   const { data: buildingsData } = useGeoJSONData(GEOJSON_FILES.BUILDINGS, 'Buildings');
@@ -63,17 +75,23 @@ function App() {
     viewer.scene.globe.show = true;
     viewer.scene.globe.baseColor = Cesium.Color.fromCssColorString('#1a1a2e');
     viewer.scene.globe.depthTestAgainstTerrain = true;
-    viewer.scene.globe.enableLighting = true;
-    viewer.scene.verticalExaggeration = 2.0; // Amplify terrain elevation for visibility
+    viewer.scene.globe.enableLighting = false;  // Disable lighting (cheaper)
     viewer.clock.shouldAnimate = false;
     viewer.shadows = false;
+
+    // ─── Performance: Request Render Mode ───────────────────────────
+    // Only render when camera moves or scene.requestRender() is called.
+    // This prevents Cesium from re-drawing 45k buildings every idle frame.
+    viewer.scene.requestRenderMode = true;
+    viewer.scene.maximumRenderTimeChange = Infinity;  // Don't auto-render on clock tick
+    viewer.scene.debugShowFramesPerSecond = false;
 
     // Apply 3D terrain from Cesium Ion (loads tiles asynchronously)
     if (CESIUM_TOKEN) {
       try {
         const terrain = Cesium.Terrain.fromWorldTerrain({
-          requestWaterMask: true,
-          requestVertexNormals: true,
+          requestWaterMask: false,        // Save bandwidth
+          requestVertexNormals: false,    // Only needed for lighting (disabled)
         });
         viewer.scene.setTerrain(terrain);
         console.log('[App] Cesium World Terrain set — tiles will stream in');
@@ -180,6 +198,7 @@ function App() {
             data={buildingsData}
             waterLevelRef={waterLevelRef}
             onStatsUpdate={setBuildingStats}
+            usePoints={hydrologyParams.usePointRendering} // Centroid mode toggle
           />
         )}
         {riverData && (
@@ -194,12 +213,26 @@ function App() {
       <Sidebar
         waterLevel={waterLevel}
         setWaterLevel={setWaterLevel}
-        onPredict={predict}
+        onPredict={(rainfall) => {
+          // Physics-based adjustment: Q = CIA (Rational Method simplified)
+          // Adjust rainfall input based on Runoff Coeff and Area
+          const URBAN_C_DEFAULT = 0.8;
+          const runoffFactor = hydrologyParams.runoffCoeff / URBAN_C_DEFAULT;
+          const areaFactor = hydrologyParams.areaPct / 100;
+          const totalFactor = runoffFactor * areaFactor;
+
+          const adjustedRainfall = rainfall.map(r => r * totalFactor);
+          console.log(`[Hydrology] Adjusted rainfall by factor ${totalFactor.toFixed(2)} (C=${hydrologyParams.runoffCoeff}, Area=${hydrologyParams.areaPct}%)`);
+          
+          predict(adjustedRainfall);
+        }}
         predictionResult={predictionResult}
         isLoading={isLoading}
         error={predictionError}
         setError={clearPredictionError}
         buildingStats={buildingStats}
+        hydrologyParams={hydrologyParams}
+        setHydrologyParams={setHydrologyParams}
       />
     </div>
   );

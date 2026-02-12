@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>TwinStream System Architecture</title>
+    <script type="module">
+        import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.esm.min.mjs';
+        mermaid.initialize({ startOnLoad: true, theme: 'dark' });
+    </script>
+    <style>
+        body { background-color: #0f172a; color: #e2e8f0; font-family: sans-serif; display: flex; flex-direction: column; align-items: center; padding: 2rem; }
+        h1 { color: #22d3ee; margin-bottom: 2rem; }
+        .diagram-container { background: #1e293b; padding: 2rem; border-radius: 1rem; box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06); width: 100%; max-width: 1200px; }
+    </style>
+</head>
+<body>
+    <h1>TwinStream System Architecture</h1>
+    <div class="diagram-container">
+        <pre class="mermaid">
+        graph TD
+            subgraph "Frontend (React + CesiumJS)"
+                UI[User Interface]
+                Sidebar[Sidebar Controls]
+                Map[3D Map (Cesium)]
+                Sim[Simulation Engine]
+                
+                UI --> Sidebar
+                Sidebar -->|Rainfall Input| Sim
+                Sidebar -->|Slider Level| Map
+                Sim -->|Fallback Calculation| Map
+            end
+
+            subgraph "Backend (Flask API)"
+                API[API Gateway (/predict)]
+                Service[Prediction Service]
+                Ensemble[Model Ensemble]
+                Process[Calibration Layer]
+                
+                API --> Service
+                Service --> Ensemble
+                Ensemble --> Process
+                Process -->|Calibrated Level| API
+            end
+
+            subgraph "Machine Learning"
+                XGB[XGBoost Model]
+                Feat[Feature Engineering]
+                
+                Ensemble -->|Check Status| XGB
+                XGB --> Feat
+            end
+
+            User((User)) -->|Select Scenario| UI
+            Sidebar -->|POST Request| API
+            API -->|JSON Response| Sidebar
+            
+            style Frontend fill:#1e293b,stroke:#38bdf8,stroke-width:2px
+            style Backend fill:#1e293b,stroke:#4ade80,stroke-width:2px
+            style ML fill:#1e293b,stroke:#fb7185,stroke-width:2px
+            
+            click API "http://localhost:5000/health" "Check API Health"
+        </pre>
+    </div>
+</body>
+</html>

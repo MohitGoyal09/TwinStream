@@ -1,4 +1,4 @@
-import { RISK, STATUS_THRESHOLDS, RISK_COLORS, BUILDING_HEIGHTS, ELEVATION } from './constants';
+import { RISK, STATUS_THRESHOLDS, RISK_COLORS, BUILDING_HEIGHTS, ELEVATION, HYDROLOGY } from './constants';
 
 /**
  * Calculate risk level for a building based on water level and ground elevation.
@@ -22,10 +22,12 @@ export function getRiskColor(riskLevel) {
 
 /**
  * Get global risk status based on absolute water level.
+ * Aligned with CWC danger level for Varanasi (71.26m).
  */
 export function getGlobalStatus(waterLevel) {
   if (waterLevel > STATUS_THRESHOLDS.AT_RISK_MAX) return 'FLOODED';
-  if (waterLevel > STATUS_THRESHOLDS.SAFE_MAX) return 'AT RISK';
+  if (waterLevel > STATUS_THRESHOLDS.ELEVATED_MAX) return 'AT RISK';
+  if (waterLevel > STATUS_THRESHOLDS.SAFE_MAX) return 'ELEVATED';
   return 'SAFE';
 }
 
@@ -36,6 +38,7 @@ export function getGlobalStatusColor(waterLevel) {
   const status = getGlobalStatus(waterLevel);
   if (status === 'FLOODED') return RISK_COLORS.SUBMERGED;
   if (status === 'AT RISK') return RISK_COLORS.FLOODED;
+  if (status === 'ELEVATED') return RISK_COLORS.AT_RISK;
   return RISK_COLORS.SAFE;
 }
 
@@ -58,6 +61,20 @@ export function getGroundElevation(entityId) {
     ? entityId.split('').reduce((a, b) => ((a << 5) - a) + b.charCodeAt(0), 0)
     : 0;
   return ELEVATION.BASE + ((Math.abs(hash) % (ELEVATION.RANGE * 10)) / 10);
+}
+
+/**
+ * Convert absolute water level to height above riverbed.
+ */
+export function getWaterDepth(waterLevel) {
+  return Math.max(0, waterLevel - HYDROLOGY.RIVER_BED);
+}
+
+/**
+ * Check if water level has crossed CWC danger level.
+ */
+export function isAboveDangerLevel(waterLevel) {
+  return waterLevel > HYDROLOGY.DANGER_LEVEL;
 }
 
 /**

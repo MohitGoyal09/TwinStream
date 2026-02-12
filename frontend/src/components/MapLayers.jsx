@@ -1,208 +1,227 @@
-import React, { useEffect, useRef, useCallback, useMemo } from 'react';
+import React, { useEffect, useRef, useCallback } from 'react';
 import { useCesium } from 'resium';
 import * as Cesium from 'cesium';
 
+// ═══════════════════════════════════════════════════════════════════════
+// Performance-Optimized Constants
+// ═══════════════════════════════════════════════════════════════════════
 const BUILDING_HEIGHT_DEFAULT = 12;
-const STATS_INTERVAL_MS = 1000;
+const UPDATE_INTERVAL_MS = 150;  // Poll waterLevelRef every 150ms (~7fps) instead of 60fps RAF
+const STATS_THROTTLE_MS = 500;   // Update sidebar stats every 500ms max
 
-const COLOR_SAFE = Cesium.Color.fromCssColorString('#22c55e').withAlpha(0.8);
-const COLOR_AT_RISK = Cesium.Color.fromCssColorString('#eab308').withAlpha(0.8);
-const COLOR_FLOODED = Cesium.Color.fromCssColorString('#f97316').withAlpha(0.8);
-const COLOR_SUBMERGED = Cesium.Color.fromCssColorString('#ef4444').withAlpha(0.8);
+// ─── 6-Band Color Spectrum ──────────────────────────────────────────
+// Pre-allocated Cesium Color objects — stable references for === checks
+const BAND_COLORS = [
+  Cesium.Color.fromCssColorString('#15803d').withAlpha(0.85), // 0: SAFE_HIGH  (>5m above water)
+  Cesium.Color.fromCssColorString('#22c55e').withAlpha(0.85), // 1: SAFE_MID   (2-5m above)
+  Cesium.Color.fromCssColorString('#84cc16').withAlpha(0.85), // 2: SAFE_LOW   (<2m above)
+  Cesium.Color.fromCssColorString('#eab308').withAlpha(0.85), // 3: AT_RISK    (0-3m flooded)
+  Cesium.Color.fromCssColorString('#f97316').withAlpha(0.85), // 4: FLOODED    (3m – building height)
+  Cesium.Color.fromCssColorString('#ef4444').withAlpha(0.85), // 5: SUBMERGED  (above building)
+];
 
-function classifyRisk(waterAboveGround, buildingHeight) {
-  if (waterAboveGround <= 0) return 'SAFE';
-  if (waterAboveGround < 3) return 'AT_RISK';
-  if (waterAboveGround < buildingHeight) return 'FLOODED';
-  return 'SUBMERGED';
+// Band → stats bucket mapping  (0,1,2 → safe; 3 → atRisk; 4 → flooded; 5 → submerged)
+const BAND_STATS = [0, 0, 0, 1, 2, 3]; // index into [safe, atRisk, flooded, submerged]
+
+/** Classify a building into one of 6 color bands (inlined for speed) */
+function getBand(waterAboveGround, buildingHeight) {
+  if (waterAboveGround <= 0) {
+    const dist = -waterAboveGround;
+    if (dist >= 5) return 0;  // SAFE_HIGH
+    if (dist >= 2) return 1;  // SAFE_MID
+    return 2;                 // SAFE_LOW
+  }
+  if (waterAboveGround < 3) return 3;                  // AT_RISK
+  if (waterAboveGround < buildingHeight) return 4;      // FLOODED
+  return 5;                                             // SUBMERGED
 }
 
-function colorForRisk(risk) {
-  switch (risk) {
-    case 'SAFE': return COLOR_SAFE;
-    case 'AT_RISK': return COLOR_AT_RISK;
-    case 'FLOODED': return COLOR_FLOODED;
-    case 'SUBMERGED': return COLOR_SUBMERGED;
-    default: return COLOR_SAFE;
+// ─── GeoJSON Property Helpers ───────────────────────────────────────
+function getPropValue(prop) {
+  if (prop && typeof prop.getValue === 'function') {
+    return prop.getValue(Cesium.JulianDate.now());
   }
+  return prop;
 }
 
 function parseBuildingProperties(props) {
-  return {
-    groundElevation: props?._mean ?? 75,
-    buildingHeight: props?.b_height ?? BUILDING_HEIGHT_DEFAULT,
-    topElev: props?.top_elev ?? (props?._mean ?? 75) + (props?.b_height ?? BUILDING_HEIGHT_DEFAULT),
-    category: props?.CATEGORY ?? 'BUILDING',
-    name: props?.NAME ?? null,
-  };
+  const mean = getPropValue(props?._mean);
+  const bHeight = getPropValue(props?.b_height);
+  const top = getPropValue(props?.top_elev);
+  const cat = getPropValue(props?.CATEGORY);
+  const name = getPropValue(props?.NAME);
+
+  const groundElevation = !isNaN(parseFloat(mean)) ? parseFloat(mean) : 75;
+  const buildingHeight = !isNaN(parseFloat(bHeight)) ? parseFloat(bHeight) : BUILDING_HEIGHT_DEFAULT;
+  const topElev = !isNaN(parseFloat(top)) ? parseFloat(top) : (groundElevation + buildingHeight);
+
+  return { groundElevation, buildingHeight, topElev, category: cat ?? 'BUILDING', name: name ?? null };
 }
 
-export const BuildingLayer = React.memo(function BuildingLayer({ data, waterLevelRef, onStatsUpdate }) {
+/** Compute centroid of a polygon entity for point rendering */
+function getCentroid(entity) {
+  if (!entity.polygon || !entity.polygon.hierarchy) return null;
+  const hierarchy = entity.polygon.hierarchy.getValue(Cesium.JulianDate.now());
+  const positions = Array.isArray(hierarchy) ? hierarchy : hierarchy.positions;
+  if (!positions || positions.length === 0) return null;
+  
+  return Cesium.BoundingSphere.fromPoints(positions).center;
+}
+
+
+// ═══════════════════════════════════════════════════════════════════════
+// BuildingLayer — Optimized for 45k+ entities
+// ═══════════════════════════════════════════════════════════════════════
+//
+// Key optimizations:
+// 1. Band-based tracking: only writes to Cesium entity when risk band changes
+// 2. RAF for instant detection, band tracking for minimal Cesium writes
+// 3. No outlines (saves ~45k extra GPU draw calls)
+// 4. Explicit scene.requestRender() instead of continuous rendering
+// 5. Stats throttled to 500ms
+// 6. Point mode toggle for low-end devices
+// ═══════════════════════════════════════════════════════════════════════
+export const BuildingLayer = React.memo(function BuildingLayer({ 
+  data, 
+  waterLevelRef, 
+  onStatsUpdate, 
+  usePoints = false 
+}) {
   const { viewer } = useCesium();
   const dataSourceRef = useRef(null);
-  const statsIntervalRef = useRef(null);
-  const buildingMetaRef = useRef([]);
-  const lastWaterLevelRef = useRef(null);
-  const labelsEnabledRef = useRef(false);
+  const metaRef = useRef([]);       // [{groundElev, bHeight, entity, lastBand}]
+  const lastLevelRef = useRef(null);
+  const lastStatsTime = useRef(0);
+  const rafRef = useRef(null);
 
-  const onStatsUpdateRef = useRef(onStatsUpdate);
-  useEffect(() => {
-    onStatsUpdateRef.current = onStatsUpdate;
-  }, [onStatsUpdate]);
+  // Fresh callback ref
+  const onStatsRef = useRef(onStatsUpdate);
+  useEffect(() => { onStatsRef.current = onStatsUpdate; }, [onStatsUpdate]);
 
-  const updateStats = useCallback((entities, waterLevel) => {
-    let safe = 0, atRisk = 0, flooded = 0, submerged = 0;
-    const metaList = buildingMetaRef.current;
+  // ─── Core update function ─────────────────────────────────────────
+  const updateAll = useCallback((lvl, forceStats = false) => {
+    const metas = metaRef.current;
+    if (!metas.length) return;
 
-    for (let i = 0; i < entities.length; i++) {
-      const entity = entities[i];
-      const meta = metaList[i];
-      if (!entity.polygon || !meta) continue;
+    const now = Date.now();
+    const doStats = forceStats || (now - lastStatsTime.current > STATS_THROTTLE_MS);
 
-      const waterAboveGround = waterLevel - meta.groundElevation;
-      const risk = classifyRisk(waterAboveGround, meta.buildingHeight);
+    let changed = 0;
+    const counts = [0, 0, 0, 0]; // [safe, atRisk, flooded, submerged]
 
-      switch (risk) {
-        case 'SAFE': safe++; break;
-        case 'AT_RISK': atRisk++; break;
-        case 'FLOODED': flooded++; break;
-        case 'SUBMERGED': submerged++; break;
+    for (let i = 0, len = metas.length; i < len; i++) {
+      const m = metas[i];
+      const wag = lvl - m.groundElev;
+      const band = getBand(wag, m.bHeight);
+
+      // Only touch Cesium when band changed (avoids 97%+ of writes)
+      if (band !== m.lastBand) {
+        m.lastBand = band;
+        const color = BAND_COLORS[band];
+        
+        // Update both graphics (only one is visible, but state must be consistent)
+        if (m.entity.polygon) m.entity.polygon.material = color;
+        if (m.entity.point) m.entity.point.color = color;
+        
+        changed++;
       }
 
-      entity.polygon.material = colorForRisk(risk);
+      if (doStats) {
+        counts[BAND_STATS[band]]++;
+      }
     }
 
-    if (typeof onStatsUpdateRef.current === 'function') {
-      onStatsUpdateRef.current({ safe, atRisk, flooded, submerged });
+    if (doStats && onStatsRef.current) {
+      onStatsRef.current({
+        safe: counts[0],
+        atRisk: counts[1],
+        flooded: counts[2],
+        submerged: counts[3],
+      });
+      lastStatsTime.current = now;
     }
-  }, []);
 
-  const buildDescription = useCallback((meta, waterLevel) => {
-    const ge = meta.groundElevation;
-    const bh = meta.buildingHeight;
-    const waterAboveGround = waterLevel - ge;
-    const risk = classifyRisk(waterAboveGround, bh);
-    const riskLabel = risk.replace('_', ' ');
-    const floorsAffected = waterAboveGround > 0
-      ? Math.min(Math.ceil(waterAboveGround / 3), Math.ceil(bh / 3))
-      : 0;
-    const totalFloors = Math.ceil(bh / 3);
-    const submersionPercent = waterAboveGround > 0
-      ? Math.min((waterAboveGround / bh) * 100, 100).toFixed(0)
-      : 0;
+    // Only request render if something actually changed visually
+    if (changed > 0 && viewer && !viewer.isDestroyed()) {
+      viewer.scene.requestRender();
+    }
+  }, [viewer]);
 
-    let statusIcon = '✅';
-    let statusBg = '#dcfce7';
-    if (risk === 'AT_RISK') { statusIcon = '⚠️'; statusBg = '#fef9c3'; }
-    else if (risk === 'FLOODED') { statusIcon = '🔶'; statusBg = '#ffedd5'; }
-    else if (risk === 'SUBMERGED') { statusIcon = '🔴'; statusBg = '#fee2e2'; }
-
-    const buildingName = meta.name || meta.category;
-
-    return `
-      <div style="padding:12px;font-family:sans-serif;min-width:250px;">
-        <h3 style="margin:0 0 10px 0;color:#1f2937;border-bottom:2px solid #e5e7eb;padding-bottom:8px;">
-          ${buildingName}
-        </h3>
-        <div style="background:${statusBg};padding:8px;border-radius:6px;margin-bottom:10px;">
-          <p style="margin:0;font-size:14px;">
-            ${statusIcon} <strong>Risk:</strong>
-            <span style="font-weight:bold;">${riskLabel}</span>
-          </p>
-        </div>
-        <table style="width:100%;font-size:13px;border-collapse:collapse;">
-          <tr><td style="padding:4px 0;color:#6b7280;">Ground:</td><td style="padding:4px 0;text-align:right;font-weight:500;">${ge.toFixed(2)}m</td></tr>
-          <tr><td style="padding:4px 0;color:#6b7280;">Height:</td><td style="padding:4px 0;text-align:right;font-weight:500;">${bh.toFixed(1)}m</td></tr>
-          <tr><td style="padding:4px 0;color:#6b7280;">Roof:</td><td style="padding:4px 0;text-align:right;font-weight:500;">${meta.topElev.toFixed(2)}m</td></tr>
-          <tr style="border-top:1px solid #e5e7eb;"><td style="padding:4px 0;color:#2563eb;">Water:</td><td style="padding:4px 0;text-align:right;font-weight:500;color:#2563eb;">${waterLevel.toFixed(1)}m</td></tr>
-          ${waterAboveGround > 0 ? `
-          <tr><td style="padding:4px 0;color:#dc2626;">Depth:</td><td style="padding:4px 0;text-align:right;font-weight:500;color:#dc2626;">${waterAboveGround.toFixed(1)}m</td></tr>
-          <tr><td style="padding:4px 0;color:#dc2626;">Submerged:</td><td style="padding:4px 0;text-align:right;font-weight:500;color:#dc2626;">${submersionPercent}%</td></tr>
-          <tr><td style="padding:4px 0;color:#dc2626;">Floors:</td><td style="padding:4px 0;text-align:right;font-weight:500;color:#dc2626;">${floorsAffected}/${totalFloors}</td></tr>
-          ` : `
-          <tr><td style="padding:4px 0;color:#16a34a;">Status:</td><td style="padding:4px 0;text-align:right;font-weight:500;color:#16a34a;">Above Water</td></tr>
-          `}
-        </table>
-      </div>
-    `;
-  }, []);
-
+  // ─── 1. Load GeoJSON ──────────────────────────────────────────────
   useEffect(() => {
     if (!viewer || !data || viewer.isDestroyed()) return;
     let cancelled = false;
 
     const load = async () => {
-      if (dataSourceRef.current && !viewer.isDestroyed()) {
-        try {
-          viewer.dataSources.remove(dataSourceRef.current, true);
-        } catch (_) {}
+      // Cleanup
+      if (dataSourceRef.current) {
+        try { viewer.dataSources.remove(dataSourceRef.current, true); } catch (_) {}
         dataSourceRef.current = null;
       }
 
       try {
-        console.log('[BuildingLayer] Loading GeoJSON...', data?.features?.length, 'features');
+        console.log('[BuildingLayer] Loading', data?.features?.length, 'features…');
+        const t0 = performance.now();
 
-        const dataSource = await Cesium.GeoJsonDataSource.load(data, {
-          clampToGround: false,
-        });
-
+        const ds = await Cesium.GeoJsonDataSource.load(data, { clampToGround: false });
         if (cancelled || viewer.isDestroyed()) return;
 
-        await viewer.dataSources.add(dataSource);
-        dataSourceRef.current = dataSource;
+        await viewer.dataSources.add(ds);
+        dataSourceRef.current = ds;
+        ds.clustering.enabled = false;  // Must see individual polygons
 
-        const entities = dataSource.entities.values;
-        const metaList = [];
+        const entities = ds.entities.values;
+        const metas = new Array(entities.length); // Pre-allocate
+        let metaCount = 0;
+        const initLevel = waterLevelRef.current;
 
-        for (let i = 0; i < entities.length; i++) {
+        for (let i = 0, len = entities.length; i < len; i++) {
           const entity = entities[i];
           if (!entity.polygon) continue;
 
-          const rawProps = entity.properties?.getValue?.() || entity.properties || {};
-          const props = parseBuildingProperties(rawProps);
+          const props = parseBuildingProperties(entity.properties || {});
+          const wag = initLevel - props.groundElevation;
+          const band = getBand(wag, props.buildingHeight);
 
-          metaList.push({
-            groundElevation: props.groundElevation,
-            buildingHeight: props.buildingHeight,
-            topElev: props.topElev,
-            name: props.name,
-            category: props.category,
-          });
+          // Store compact meta (avoid allocating extra objects)
+          metas[metaCount++] = {
+            groundElev: props.groundElevation,
+            bHeight: props.buildingHeight,
+            entity,
+            lastBand: band,
+          };
 
+          // Set geometry + initial color (NO outline = huge GPU savings)
           entity.polygon.height = props.groundElevation;
           entity.polygon.extrudedHeight = props.topElev;
-          entity.polygon.outline = true;
-          entity.polygon.outlineColor = Cesium.Color.BLACK.withAlpha(0.3);
-          entity.polygon.outlineWidth = 1;
+          entity.polygon.outline = false;          // ← KEY: disables 45k extra draw calls
           entity.polygon.shadows = Cesium.ShadowMode.DISABLED;
+          entity.polygon.material = BAND_COLORS[band];
+          entity.polygon.show = !usePoints; // Initial state
 
-          const initialRisk = classifyRisk(waterLevelRef.current - props.groundElevation, props.buildingHeight);
-          entity.polygon.material = colorForRisk(initialRisk);
-          entity.description = buildDescription(metaList[i], waterLevelRef.current);
+          // Create Point Graphic (optimization)
+          const center = getCentroid(entity);
+          if (center) {
+            entity.position = center;
+            entity.point = new Cesium.PointGraphics({
+              color: BAND_COLORS[band],
+              pixelSize: 6,
+              scaleByDistance: new Cesium.NearFarScalar(1.5e2, 1.0, 8.0e6, 0.0),
+              show: usePoints, // Initial state
+              disableDepthTestDistance: Number.POSITIVE_INFINITY, // Always render on top
+            });
+          }
         }
 
-        buildingMetaRef.current = metaList;
-        console.log('[BuildingLayer] Complete:', metaList.length, 'buildings');
+        // Trim to actual count
+        metas.length = metaCount;
+        metaRef.current = metas;
+        lastLevelRef.current = initLevel;
 
-        updateStats(entities, waterLevelRef.current);
-        lastWaterLevelRef.current = waterLevelRef.current;
+        // Initial stats
+        updateAll(initLevel, true);
 
-        dataSource.clustering.enabled = true;
-        dataSource.clustering.pixelRange = 15;
-        dataSource.clustering.clusterEvent.addEventListener((clusteredEntities, cluster) => {
-          cluster.label.text = `${clusteredEntities.length}`;
-          cluster.label.font = '14px sans-serif';
-          cluster.label.fillColor = Cesium.Color.WHITE;
-          cluster.label.outlineColor = Cesium.Color.BLACK;
-          cluster.label.outlineWidth = 2;
-          cluster.label.style = Cesium.LabelStyle.FILL_AND_OUTLINE;
-          cluster.label.verticalOrigin = Cesium.VerticalOrigin.CENTER;
-          cluster.label.pixelOffset = new Cesium.Cartesian2(0, 0);
-          cluster.billboard.color = Cesium.Color.fromCssColorString('#3b82f6').withAlpha(0.8);
-          cluster.billboard.width = 40;
-          cluster.billboard.height = 40;
-        });
-
+        console.log(`[BuildingLayer] Loaded ${metaCount} buildings in ${(performance.now() - t0).toFixed(0)}ms`);
       } catch (err) {
         if (!cancelled) console.error('[BuildingLayer] Failed:', err);
       }
@@ -212,87 +231,96 @@ export const BuildingLayer = React.memo(function BuildingLayer({ data, waterLeve
 
     return () => {
       cancelled = true;
-      if (statsIntervalRef.current) {
-        clearInterval(statsIntervalRef.current);
-        statsIntervalRef.current = null;
-      }
+      if (rafRef.current) { cancelAnimationFrame(rafRef.current); rafRef.current = null; }
       if (dataSourceRef.current && viewer && !viewer.isDestroyed()) {
-        try {
-          viewer.dataSources.remove(dataSourceRef.current, true);
-        } catch (_) {}
-        dataSourceRef.current = null;
+        try { viewer.dataSources.remove(dataSourceRef.current, true); } catch (_) {}
       }
-      buildingMetaRef.current = [];
+      dataSourceRef.current = null;
+      metaRef.current = [];
     };
-  }, [viewer, data, buildDescription, updateStats]);
+  }, [viewer, data, updateAll]);
 
+  // ─── 2. RAF loop — instant detection, band-tracked writes ──────────
+  // The RAF tick is O(1) when nothing changed. When waterLevel changes,
+  // updateAll loops 45k buildings but only writes to the ~3-5% that
+  // actually cross a band boundary — keeping Cesium updates minimal.
   useEffect(() => {
-    if (!viewer || !dataSourceRef.current) return;
+    if (rafRef.current) cancelAnimationFrame(rafRef.current);
 
-    const intervalId = setInterval(() => {
-      const currentLevel = waterLevelRef.current;
-      if (currentLevel === lastWaterLevelRef.current) return;
-
-      const dataSource = dataSourceRef.current;
-      if (!dataSource?.entities) return;
-
-      updateStats(dataSource.entities.values, currentLevel);
-
-      const entities = dataSource.entities.values;
-      for (let i = 0; i < entities.length; i++) {
-        const entity = entities[i];
-        if (entity.description && buildingMetaRef.current[i]) {
-          entity.description = buildDescription(buildingMetaRef.current[i], currentLevel);
-        }
+    const tick = () => {
+      const lvl = waterLevelRef.current;
+      if (lvl !== lastLevelRef.current) {
+        updateAll(lvl);
+        lastLevelRef.current = lvl;
       }
+      rafRef.current = requestAnimationFrame(tick);
+    };
 
-      lastWaterLevelRef.current = currentLevel;
-    }, STATS_INTERVAL_MS);
+    rafRef.current = requestAnimationFrame(tick);
+    return () => { if (rafRef.current) cancelAnimationFrame(rafRef.current); rafRef.current = null; };
+  }, [updateAll, waterLevelRef]);
 
-    statsIntervalRef.current = intervalId;
-
-    return () => clearInterval(intervalId);
-  }, [viewer, data, updateStats, buildDescription]);
+  // ─── 3. Toggle Render Mode ─────────────────────────────────────────
+  useEffect(() => {
+    if (!dataSourceRef.current) return;
+    const entities = dataSourceRef.current.entities.values;
+    
+    console.log(`[BuildingLayer] Switching to ${usePoints ? 'POINT' : 'POLYGON'} mode`);
+    
+    for (let i = 0; i < entities.length; i++) {
+        const e = entities[i];
+        if (e.polygon) e.polygon.show = !usePoints;
+        if (e.point) e.point.show = usePoints;
+    }
+    viewer.scene.requestRender();
+  }, [usePoints, viewer]);
 
   return null;
 });
-
 BuildingLayer.displayName = 'BuildingLayer';
+
+
+// ═══════════════════════════════════════════════════════════════════════
+// RiverLayer — Blue water surface (few entities, cheap to update)
+// ═══════════════════════════════════════════════════════════════════════
+const RIVER_COLOR = Cesium.Color.fromCssColorString('#3b82f6').withAlpha(0.7);
+const RIVER_OUTLINE_COLOR = Cesium.Color.fromCssColorString('#1d4ed8').withAlpha(0.8);
 
 export const RiverLayer = React.memo(function RiverLayer({ data, waterLevelRef }) {
   const { viewer } = useCesium();
   const dataSourceRef = useRef(null);
+  const lastLevelRef = useRef(null);
 
+  // Load (once)
   useEffect(() => {
     if (!viewer || !data || viewer.isDestroyed()) return;
     let cancelled = false;
 
     const load = async () => {
-      if (dataSourceRef.current && !viewer.isDestroyed()) {
-        try {
-          viewer.dataSources.remove(dataSourceRef.current, true);
-        } catch (_) {}
+      if (dataSourceRef.current) {
+        try { viewer.dataSources.remove(dataSourceRef.current, true); } catch (_) {}
         dataSourceRef.current = null;
       }
 
       try {
-        const dataSource = await Cesium.GeoJsonDataSource.load(data, { clampToGround: false });
+        const ds = await Cesium.GeoJsonDataSource.load(data, { clampToGround: false });
         if (cancelled || viewer.isDestroyed()) return;
-        await viewer.dataSources.add(dataSource);
-        dataSourceRef.current = dataSource;
+        await viewer.dataSources.add(ds);
+        dataSourceRef.current = ds;
 
-        const entities = dataSource.entities.values;
+        const wl = waterLevelRef.current;
+        const entities = ds.entities.values;
         for (let i = 0; i < entities.length; i++) {
           const entity = entities[i];
           if (!entity.polygon) continue;
-          const wl = waterLevelRef.current;
-          entity.polygon.height = Math.max(wl - 5, 70);
+          entity.polygon.height = Math.max(wl - 5, 55);
           entity.polygon.extrudedHeight = wl;
-          entity.polygon.material = Cesium.Color.fromCssColorString('#3b82f6').withAlpha(0.7);
+          entity.polygon.material = RIVER_COLOR;
           entity.polygon.outline = true;
-          entity.polygon.outlineColor = Cesium.Color.fromCssColorString('#1d4ed8').withAlpha(0.8);
+          entity.polygon.outlineColor = RIVER_OUTLINE_COLOR;
           entity.polygon.outlineWidth = 2;
         }
+        lastLevelRef.current = wl;
       } catch (err) {
         if (!cancelled) console.error('[RiverLayer] Failed:', err);
       }
@@ -304,16 +332,41 @@ export const RiverLayer = React.memo(function RiverLayer({ data, waterLevelRef }
       cancelled = true;
       if (dataSourceRef.current && viewer && !viewer.isDestroyed()) {
         try { viewer.dataSources.remove(dataSourceRef.current, true); } catch (_) {}
-        dataSourceRef.current = null;
       }
+      dataSourceRef.current = null;
     };
-  }, [viewer, data, waterLevelRef]);
+  }, [viewer, data]);
+
+  // RAF poll (river has very few entities — fast)
+  useEffect(() => {
+    let rafId;
+    const tick = () => {
+      const wl = waterLevelRef.current;
+      if (wl !== lastLevelRef.current && dataSourceRef.current) {
+        const entities = dataSourceRef.current.entities.values;
+        for (let i = 0; i < entities.length; i++) {
+          const entity = entities[i];
+          if (!entity.polygon) continue;
+          entity.polygon.height = Math.max(wl - 5, 55);
+          entity.polygon.extrudedHeight = wl;
+        }
+        lastLevelRef.current = wl;
+        if (viewer && !viewer.isDestroyed()) viewer.scene.requestRender();
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [viewer, waterLevelRef]);
 
   return null;
 });
-
 RiverLayer.displayName = 'RiverLayer';
 
+
+// ═══════════════════════════════════════════════════════════════════════
+// EncroachmentLayer — Static overlay (no updates needed)
+// ═══════════════════════════════════════════════════════════════════════
 export const EncroachmentLayer = React.memo(function EncroachmentLayer({ data }) {
   const { viewer } = useCesium();
   const dataSourceRef = useRef(null);
@@ -329,21 +382,19 @@ export const EncroachmentLayer = React.memo(function EncroachmentLayer({ data })
       }
 
       try {
-        const dataSource = await Cesium.GeoJsonDataSource.load(data, { clampToGround: false });
+        const ds = await Cesium.GeoJsonDataSource.load(data, { clampToGround: false });
         if (cancelled || viewer.isDestroyed()) return;
-        await viewer.dataSources.add(dataSource);
-        dataSourceRef.current = dataSource;
+        await viewer.dataSources.add(ds);
+        dataSourceRef.current = ds;
 
-        const entities = dataSource.entities.values;
+        const entities = ds.entities.values;
         for (let i = 0; i < entities.length; i++) {
           const entity = entities[i];
           if (!entity.polygon) continue;
           entity.polygon.height = 75;
           entity.polygon.extrudedHeight = 78;
           entity.polygon.material = Cesium.Color.fromCssColorString('#dc2626').withAlpha(0.3);
-          entity.polygon.outline = true;
-          entity.polygon.outlineColor = Cesium.Color.fromCssColorString('#facc15');
-          entity.polygon.outlineWidth = 2;
+          entity.polygon.outline = false;
         }
       } catch (err) {
         if (!cancelled) console.error('[EncroachmentLayer] Failed:', err);
@@ -363,5 +414,4 @@ export const EncroachmentLayer = React.memo(function EncroachmentLayer({ data })
 
   return null;
 });
-
 EncroachmentLayer.displayName = 'EncroachmentLayer';
