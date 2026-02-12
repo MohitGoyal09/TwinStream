@@ -282,9 +282,21 @@ BuildingLayer.displayName = 'BuildingLayer';
 
 
 // ═══════════════════════════════════════════════════════════════════════
-// RiverLayer — Blue water surface (few entities, cheap to update)
+// RiverLayer — Blue water surface with depth-based color
 // ═══════════════════════════════════════════════════════════════════════
-const RIVER_COLOR = Cesium.Color.fromCssColorString('#3b82f6').withAlpha(0.7);
+const RIVER_BED = 55; // River bottom (below actual bed for visual depth)
+
+// Pre-allocated river colors by depth (0-42m range)
+const RIVER_DEPTH_COLORS = [];
+for (let d = 0; d <= 42; d++) {
+  // Shallow: lighter blue, transparent | Deep: darker blue, opaque
+  const alpha = Math.min(0.5 + d * 0.012, 0.85);
+  const r = Math.max(0, 0.23 - d * 0.004);
+  const g = Math.max(0.2, 0.51 - d * 0.005);
+  const b = Math.min(1.0, 0.85 + d * 0.003);
+  RIVER_DEPTH_COLORS.push(new Cesium.Color(r, g, b, alpha));
+}
+
 const RIVER_OUTLINE_COLOR = Cesium.Color.fromCssColorString('#1d4ed8').withAlpha(0.8);
 
 export const RiverLayer = React.memo(function RiverLayer({ data, waterLevelRef }) {
@@ -310,13 +322,16 @@ export const RiverLayer = React.memo(function RiverLayer({ data, waterLevelRef }
         dataSourceRef.current = ds;
 
         const wl = waterLevelRef.current;
+        const depth = wl - RIVER_BED;
+        const colorIdx = Math.min(Math.max(Math.floor(depth), 0), RIVER_DEPTH_COLORS.length - 1);
+        
         const entities = ds.entities.values;
         for (let i = 0; i < entities.length; i++) {
           const entity = entities[i];
           if (!entity.polygon) continue;
-          entity.polygon.height = Math.max(wl - 5, 55);
+          entity.polygon.height = RIVER_BED;
           entity.polygon.extrudedHeight = wl;
-          entity.polygon.material = RIVER_COLOR;
+          entity.polygon.material = RIVER_DEPTH_COLORS[colorIdx];
           entity.polygon.outline = true;
           entity.polygon.outlineColor = RIVER_OUTLINE_COLOR;
           entity.polygon.outlineWidth = 2;
@@ -344,12 +359,15 @@ export const RiverLayer = React.memo(function RiverLayer({ data, waterLevelRef }
     const tick = () => {
       const wl = waterLevelRef.current;
       if (wl !== lastLevelRef.current && dataSourceRef.current) {
+        const depth = wl - RIVER_BED;
+        const colorIdx = Math.min(Math.max(Math.floor(depth), 0), RIVER_DEPTH_COLORS.length - 1);
+        
         const entities = dataSourceRef.current.entities.values;
         for (let i = 0; i < entities.length; i++) {
           const entity = entities[i];
           if (!entity.polygon) continue;
-          entity.polygon.height = Math.max(wl - 5, 55);
           entity.polygon.extrudedHeight = wl;
+          entity.polygon.material = RIVER_DEPTH_COLORS[colorIdx];
         }
         lastLevelRef.current = wl;
         if (viewer && !viewer.isDestroyed()) viewer.scene.requestRender();
